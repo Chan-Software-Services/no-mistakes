@@ -29,7 +29,14 @@ func (a *opencodeAgent) runV2(ctx context.Context, opts RunOpts, baseURL string)
 		"permissions": []map[string]string{{"action": "*", "resource": "*", "effect": "allow"}},
 	}
 	model := opencodeV2Model{}
-	if provider, id, ok := agentcfg.SplitProviderModel(a.profile.Model); ok {
+	// A non-empty RunOpts.Model is the invocation's own (agent_model routing,
+	// validated at config load) and replaces the profile's model, as in V1's
+	// messageBody; the profile's effort still applies.
+	requested := a.profile.Model
+	if opts.Model != "" {
+		requested = opts.Model
+	}
+	if provider, id, ok := agentcfg.SplitProviderModel(requested); ok {
 		model.ProviderID, model.ID = provider, id
 	} else if a.profile.Effort != "" {
 		query := url.Values{"location[directory]": {opts.CWD}}
