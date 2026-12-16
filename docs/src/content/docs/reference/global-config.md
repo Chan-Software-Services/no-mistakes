@@ -260,12 +260,15 @@ How each field maps:
 | `grok`            | `--model`                                     | `--reasoning-effort`              | whatever the selected reasoning model accepts       |
 | `copilot`         | `--model`                                     | `--effort`                        | `minimal`, `low`, `medium`, `high`, `xhigh`, `max`  |
 | `pi`              | `--model`                                     | `--thinking`                      | `minimal`, `low`, `medium`, `high`, `xhigh`, `max`  |
-| `opencode`        | session-message `model` (needs `provider/model`) | session-message `variant`      | provider-specific                                   |
+| `opencode`        | session `model` (needs `provider/model`)         | session model `variant`        | provider-specific                                   |
 | `cursor`, `devin`, `acp:*` | `acpx --model`                       | not expressible                   | -                                                   |
 | `rovodev`         | not expressible                               | not expressible                   | -                                                   |
 | `antigravity`     | not expressible                               | not expressible                   | -                                                   |
 
-`opencode` needs the `provider/model` form (for example `openai/gpt-5`) because its session API takes the provider and the model as separate fields; a bare model name is refused at config load rather than dropped. Both of its knobs travel in the session message, not in the launch command, because `opencode serve` exits with usage on an unknown flag.
+`opencode` needs the `provider/model` form (for example `openai/gpt-5`) because its session API takes the provider and the model as separate fields; a bare model name is refused at config load rather than dropped.
+OpenCode 2 receives both knobs in the model reference when the session is created; an effort-only profile resolves the location's default model first.
+OpenCode 1 receives them in the session message.
+Neither version receives model flags in the launch command, because `opencode serve` rejects them.
 
 `rovodev` and `antigravity` have no mechanism no-mistakes can set - `acli rovodev serve` plus its REST session API take no model parameter, and the `agy` CLI parses flags strictly - so `agent_config` for them is a config error rather than a request that quietly does nothing. Reach for [`agent_args_override`](#agent_args_override) there if your build of the CLI accepts a flag. Reasoning effort is likewise unavailable for ACP targets: no-mistakes drives them through `acpx`, which exposes `--model` but no effort surface. acpx also accepts only the model ids a target advertises over ACP; for `devin` that is a subset of `devin models list`, and [`acp_registry_overrides`](#acp_registry_overrides) is the escape hatch for the rest.
 
@@ -451,7 +454,7 @@ Each step log (`~/.no-mistakes/logs/<run>/<step>.log`) records the routing once 
 `using agent_model override for step <step>: <provider>/<model> (key <key>)`, or, for a step with no key, `no agent_model override configured for step <step>; running on agent default`.
 When the serving agent is not `opencode`, the log warns that it ignores per-step model overrides instead.
 With no `agent_model` configured, no-mistakes logs nothing and sends exactly what it would without this setting.
-`no-mistakes stats --run <id>` shows the model opencode reported serving each invocation, so a route is proven by what served, not only by the log line.
+On OpenCode 1, `no-mistakes stats --run <id>` shows the model opencode reported serving each invocation, so a route is proven by what served, not only by the log line; OpenCode 2 records no served model, so there the log line and the session's model reference are the proof.
 Like `agent_config`, a repository's `.no-mistakes.yaml` cannot set it: the key is ignored there, and eval capture strips it.
 
 ### agent_args_override

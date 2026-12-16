@@ -303,8 +303,28 @@ Starts a persistent HTTP server (`acli rovodev serve`) on first use and reuses i
 
 ## OpenCode
 
-Starts a persistent HTTP server (`opencode serve`) on first use and reuses it across invocations. If a reused server refuses a connection, no-mistakes discards it and retries with a fresh server. Any `agent_args_override.opencode` flags are inserted before no-mistakes' managed serve flags; `opencode serve` exits with usage on an unknown flag, so a model flag does not belong there. Model and reasoning effort come from [`agent_config.opencode`](/no-mistakes/reference/global-config/#agent_config) and travel in the session message as `model` (from the `provider/model` form) and `variant`. Similar session lifecycle to Rovo Dev: create session, send message, stream SSE events until idle, delete session. Supports structured output by sending the `json_schema` descriptor at `info.format`, as required by OpenCode 1.17 and later. See the OpenCode adapter implementation (`internal/agent/opencode*.go`) for the authoritative tool-choice retry conditions, transient failure boundaries, and prompt-only fallback semantics. When native structured output is genuinely absent, it falls back to the common text fallback described above while allowing `null` for optional fields.
-Each invocation records the model OpenCode reports serving it (the assistant message's `modelID` and `providerID`) and its reasoning tokens (`tokens.reasoning`), failed turns included, so `no-mistakes stats --run <id>` shows what served rather than what was requested.
+Starts a persistent HTTP server (`opencode serve`) on first use and reuses it across invocations.
+The binary's major version selects the protocol before any session or prompt is created; OpenCode 1 and 2 are supported.
+Any `agent_args_override.opencode` flags are inserted before no-mistakes' managed serve flags; model flags do not belong there because `opencode serve` rejects them.
+Model and reasoning effort come from [`agent_config.opencode`](/no-mistakes/reference/global-config/#agent_config).
+
+OpenCode 2 runs with a private per-server credential and a parent-owned stdin lease (`serve --stdio`).
+The credential is used for health checks and API requests, never put in command arguments, and removed from the environment before OpenCode tools inherit it.
+Health is verified through `/api/info`, not the retired `/global/health` endpoint.
+Each invocation creates a fresh session at its own worktree location, selects the model and variant when creating that session, admits its prompt, waits for execution, and reads every page of projected messages.
+Live SSE events provide progress, but a disconnected or lagging stream never proves completion or absence of tool effects.
+The final message projection supplies the authoritative answer and per-step token usage.
+Because the V2 tool-using session API has no native JSON-schema format field, the schema is included in the prompt and the final text is validated with the common text fallback described above, including nullable optional fields.
+A provider failure never becomes a successful answer merely because it left valid-looking JSON behind.
+An admitted V2 execution is not automatically replayed after an uncertain or failed outcome; cancellation interrupts and deletes only the invocation's own session.
+
+OpenCode 1 retains its synchronous message API, `model`/`variant` message fields, native `info.format` JSON-schema output and existing tool-evidence-gated retry/fallback behavior.
+If a reused OpenCode 1 server refuses a connection, no-mistakes discards it and retries with a fresh server.
+Its session lifecycle is similar to Rovo Dev: create session, send message, stream SSE events until idle, delete session.
+Structured output is sent as the `json_schema` descriptor at `info.format`, as required by OpenCode 1.17 and later; when native structured output is genuinely absent, it falls back to the common text fallback described above while allowing `null` for optional fields.
+See `internal/agent/opencode*.go` for the authoritative version-specific contracts, including the OpenCode 1 tool-choice retry conditions, transient failure boundaries and prompt-only fallback semantics.
+On OpenCode 1, each invocation records the model OpenCode reports serving it (the assistant message's `modelID` and `providerID`) and its reasoning tokens (`tokens.reasoning`), failed turns included, so `no-mistakes stats --run <id>` shows what served rather than what was requested.
+On OpenCode 2, an invocation records its reasoning tokens when the message projection reports them, but not a served model: the projection's model identity is not read.
 
 ## Pi
 
