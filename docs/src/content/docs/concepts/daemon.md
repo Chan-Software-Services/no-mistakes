@@ -103,9 +103,10 @@ A run the previous daemon was executing when it died is reaped the same way at t
 Nothing without the label is ever touched, and a machine without Docker, or whose Docker engine is not running, skips this step.
 
 Git starts its own auto-maintenance as a fetch, commit, merge, pull, or `am` finishes, and detaches it into a session of its own a moment later.
-So that the cleanup above never ends that maintenance while it holds its lock, on Unix a git call no-mistakes runs through its git runner gets up to half a second after git exits for its processes to leave on their own before the rest are ended.
+So that the git call's own cleanup does not end that maintenance while it holds its lock, on Unix a git call no-mistakes runs through its git runner gets up to half a second after git exits for its processes to leave on their own before the rest are ended.
 A background child of a hook that never leaves is still ended, at most half a second later.
 A maintenance that an earlier version ended while it held its lock leaves a `maintenance.lock` that makes git skip auto-maintenance in that repository, so before a fetch, commit, merge, pull, `am`, or rebase it runs, no-mistakes removes a `maintenance.lock` more than 12 hours old, and git's auto-maintenance runs there again.
+It does so only when the directory it runs git in, or the `--git-dir` it passes, names the repository itself, so a call made from a subdirectory of a checkout leaves the lock alone.
 
 On Linux, a step that exhausts memory fails only its own run.
 Configured commands, agent subprocesses, and managed agent servers raise their `oom_score_adj` so the kernel OOM killer picks them before the daemon.
