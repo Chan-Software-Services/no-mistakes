@@ -63,8 +63,8 @@ func clearStaleMaintenanceLock(dir string, args []string, extraEnv []string) {
 
 // maintenanceStartingSubcommand reports whether args name a git subcommand
 // that can start auto-maintenance, and the --git-dir value given before it.
-// Only the leading options the product passes are recognized: -c <name=value>
-// and --git-dir=<path>. Any other leading option means no answer, since
+// Only two leading options are recognized: -c <name=value> and
+// --git-dir=<path>. Any other leading option means no answer, since
 // guessing its arity could misread the subcommand.
 func maintenanceStartingSubcommand(args []string) (gitDir string, ok bool) {
 	for i := 0; i < len(args); i++ {

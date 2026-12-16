@@ -103,7 +103,7 @@ A run the previous daemon was executing when it died is reaped the same way at t
 Nothing without the label is ever touched, and a machine without Docker, or whose Docker engine is not running, skips this step.
 
 Git starts its own auto-maintenance as a fetch, commit, merge, pull, or `am` finishes, and detaches it into a session of its own a moment later.
-So that the cleanup above never ends that maintenance while it holds its lock, a git call no-mistakes runs gets up to half a second after git exits for its processes to leave on their own before the rest are ended.
+So that the cleanup above never ends that maintenance while it holds its lock, on Unix a git call no-mistakes runs through its git runner gets up to half a second after git exits for its processes to leave on their own before the rest are ended.
 A background child of a hook that never leaves is still ended, at most half a second later.
 A maintenance that an earlier version ended while it held its lock leaves a `maintenance.lock` that makes git skip auto-maintenance in that repository, so before a fetch, commit, merge, pull, `am`, or rebase it runs, no-mistakes removes a `maintenance.lock` more than 12 hours old, and git's auto-maintenance runs there again.
 
