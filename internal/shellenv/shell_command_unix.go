@@ -28,6 +28,26 @@ const defaultWaitDelay = 5 * time.Second
 // pipe past the exec package's own backstop.
 const terminateGrace = 3 * time.Second
 
+// detachGrace is how long OutputShellCommandAllowingDetach lets a process
+// group empty on its own after the leader exits, before the survivors are
+// ended. It rests on a measurement: git's detached auto-maintenance child
+// leaves the group with setsid a median 0.47 ms, at most 0.72 ms, after the
+// fetch that started it exits (T443), so half a second is hundreds of times
+// that and a child that is merely starved of CPU still gets through. The cost
+// is that a call whose group keeps a member that never leaves (a hook's
+// background child, git-credential-cache--daemon) returns up to detachGrace
+// later than it otherwise would, and that member is still ended. It is not
+// configurable: no user can judge it better than the measurement.
+const detachGrace = 500 * time.Millisecond
+
+// groupPollInterval is how often the terminate paths re-check that a group
+// has emptied.
+const groupPollInterval = 25 * time.Millisecond
+
+// detachPollInterval is how often awaitGroupDetach re-checks, short enough
+// that a maintenance child leaving within a millisecond costs about one.
+const detachPollInterval = time.Millisecond
+
 // ConfigureShellCommand isolates cmd in its own process group (Setpgid) and
 // installs a cmd.Cancel that terminates the whole group when cmd's context is
 // cancelled. exec.CommandContext otherwise only kills the direct child PID,
@@ -73,7 +93,7 @@ func ConfigureShellCommand(cmd *exec.Cmd) {
 		// cmd.Wait, so blocking here for the grace period would delay every
 		// cancellation by that long even when the group exits immediately.
 		go func() {
-			if groupGoneWithin(pgid, terminateGrace) {
+			if groupGoneWithin(pgid, terminateGrace, groupPollInterval) {
 				return
 			}
 			_ = syscall.Kill(-pgid, syscall.SIGKILL)
@@ -137,15 +157,29 @@ func TerminateShellCommandGroup(cmd *exec.Cmd) {
 	if err := syscall.Kill(-pgid, syscall.SIGTERM); err != nil {
 		return
 	}
-	if groupGoneWithin(pgid, terminateGrace) {
+	if groupGoneWithin(pgid, terminateGrace, groupPollInterval) {
 		return
 	}
 	_ = syscall.Kill(-pgid, syscall.SIGKILL)
 }
 
+// awaitGroupDetach waits up to grace for the process group led by cmd to empty
+// on its own, polling every detachPollInterval, so a descendant that daemonizes
+// itself (setsid) after the leader exits is never caught by the group signal.
+// A group that is already empty costs one syscall. It signals nothing: what is
+// still in the group when the grace runs out is left to
+// TerminateShellCommandGroup. A zero grace, a nil or never-started command is
+// a no-op.
+func awaitGroupDetach(cmd *exec.Cmd, grace time.Duration) {
+	if grace <= 0 || cmd == nil || cmd.Process == nil {
+		return
+	}
+	groupGoneWithin(cmd.Process.Pid, grace, detachPollInterval)
+}
+
 // groupGoneWithin reports whether the process group emptied out before the
-// window elapsed.
-func groupGoneWithin(pgid int, window time.Duration) bool {
+// window elapsed, checking every poll.
+func groupGoneWithin(pgid int, window, poll time.Duration) bool {
 	deadline := time.Now().Add(window)
 	for {
 		if errors.Is(syscall.Kill(-pgid, 0), syscall.ESRCH) {
@@ -154,7 +188,7 @@ func groupGoneWithin(pgid int, window time.Duration) bool {
 		if !time.Now().Before(deadline) {
 			return false
 		}
-		time.Sleep(25 * time.Millisecond)
+		time.Sleep(poll)
 	}
 }
 

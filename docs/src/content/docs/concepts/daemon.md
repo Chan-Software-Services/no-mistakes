@@ -102,6 +102,10 @@ A Docker container outlives every process of the run, so the Test step's prompts
 A run the previous daemon was executing when it died is reaped the same way at the next startup, with its orphan worktree.
 Nothing without the label is ever touched, and a machine without Docker, or whose Docker engine is not running, skips this step.
 
+Git starts its own auto-maintenance as a fetch, commit, merge, pull, or `am` finishes, and detaches it into a session of its own a moment later.
+So that the cleanup above never ends that maintenance while it holds its lock, a git call no-mistakes runs gets up to half a second after git exits for its processes to leave on their own before the rest are ended.
+A background child of a hook that never leaves is still ended, at most half a second later.
+
 On Linux, a step that exhausts memory fails only its own run.
 Configured commands, agent subprocesses, and managed agent servers raise their `oom_score_adj` so the kernel OOM killer picks them before the daemon.
 The generated systemd unit sets `OOMPolicy=continue`, so one killed step no longer stops the whole service and fails every other in-flight run with "daemon shutting down".
