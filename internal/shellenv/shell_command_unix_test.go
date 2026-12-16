@@ -300,3 +300,142 @@ func pidGoneWithin(pid int, window time.Duration) bool {
 	}
 	return syscall.Kill(pid, 0) == syscall.ESRCH
 }
+
+// detachHelperCommand re-executes the test binary as the leader of
+// TestDetachHelper in the given mode, configured as a product command.
+func detachHelperCommand(t *testing.T, mode string) *exec.Cmd {
+	t.Helper()
+	cmd := exec.CommandContext(context.Background(), os.Args[0], "-test.run=^TestDetachHelper$")
+	cmd.Env = append(os.Environ(),
+		"NM_SHELLENV_DETACH_HELPER="+mode,
+		// A race-instrumented binary sleeps a second before it exits, which
+		// would put the leader's exit well after the child had left.
+		"GORACE=atexit_sleep_ms=0",
+		"NM_SHELLENV_DETACH_READY="+filepath.Join(t.TempDir(), "ready"),
+	)
+	ConfigureShellCommand(cmd)
+	return cmd
+}
+
+// startedChildPID reads the "child <pid>" line a TestDetachHelper leader
+// printed and kills that process when the test ends, whatever happens.
+func startedChildPID(t *testing.T, out []byte) int {
+	t.Helper()
+	_, after, ok := strings.Cut(string(out), "child ")
+	if !ok {
+		t.Fatalf("leader output %q has no child pid", out)
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(after))
+	if err != nil || pid <= 0 {
+		t.Fatalf("leader output %q has no child pid: %v", out, err)
+	}
+	t.Cleanup(func() { _ = syscall.Kill(pid, syscall.SIGKILL) })
+	return pid
+}
+
+// TestOutputShellCommandAllowingDetach_LetsDaemonizingChildLeave pins what git's
+// detached auto-maintenance needs: a descendant that calls setsid shortly after
+// the leader exits must still be alive when the call returns, where
+// OutputShellCommand's immediate group signal ends it before it leaves.
+func TestOutputShellCommandAllowingDetach_LetsDaemonizingChildLeave(t *testing.T) {
+	out, err := OutputShellCommandAllowingDetach(detachHelperCommand(t, "leader-detaching"))
+	if err != nil {
+		t.Fatalf("OutputShellCommandAllowingDetach() error = %v", err)
+	}
+	pid := startedChildPID(t, out)
+	if syscall.Kill(pid, 0) != nil {
+		t.Fatalf("child %d that daemonized itself after the leader exited was ended with the group", pid)
+	}
+}
+
+func TestOutputShellCommand_EndsChildBeforeItDaemonizes(t *testing.T) {
+	out, err := OutputShellCommand(detachHelperCommand(t, "leader-detaching"))
+	if err != nil {
+		t.Fatalf("OutputShellCommand() error = %v", err)
+	}
+	pid := startedChildPID(t, out)
+	if !pidGoneWithin(pid, 5*time.Second) {
+		t.Fatalf("child %d outlived OutputShellCommand: the group was not ended when the leader exited", pid)
+	}
+}
+
+// TestOutputShellCommandAllowingDetach_EndsChildThatNeverLeaves pins that the
+// grace only delays the reaping: a descendant that stays in the group is still
+// ended, but not before the grace has run out.
+func TestOutputShellCommandAllowingDetach_EndsChildThatNeverLeaves(t *testing.T) {
+	start := time.Now()
+	out, err := OutputShellCommandAllowingDetach(detachHelperCommand(t, "leader-staying"))
+	elapsed := time.Since(start)
+	if err != nil {
+		t.Fatalf("OutputShellCommandAllowingDetach() error = %v", err)
+	}
+	pid := startedChildPID(t, out)
+	if elapsed < detachGrace {
+		t.Fatalf("returned after %v, before the %v grace for a child that never left the group", elapsed, detachGrace)
+	}
+	if limit := detachGrace + terminateGrace + time.Second; elapsed > limit {
+		t.Fatalf("returned after %v, want at most %v", elapsed, limit)
+	}
+	if !pidGoneWithin(pid, 2*time.Second) {
+		t.Fatalf("child %d that never left the group is still alive after the call returned", pid)
+	}
+}
+
+func TestOutputShellCommandAllowingDetach_NoDescendantsPaysNoGrace(t *testing.T) {
+	cmd := exec.CommandContext(context.Background(), "/bin/sh", "-c", "printf ok")
+	ConfigureShellCommand(cmd)
+	start := time.Now()
+	out, err := OutputShellCommandAllowingDetach(cmd)
+	elapsed := time.Since(start)
+	if err != nil {
+		t.Fatalf("OutputShellCommandAllowingDetach() error = %v", err)
+	}
+	if string(out) != "ok" {
+		t.Fatalf("output = %q, want ok", out)
+	}
+	if elapsed >= detachGrace {
+		t.Fatalf("returned after %v, want less than the %v grace when nothing is left in the group", elapsed, detachGrace)
+	}
+}
+
+func TestOutputShellCommandAllowingDetach_RejectsPresetStdout(t *testing.T) {
+	cmd := exec.CommandContext(context.Background(), "/bin/sh", "-c", "true")
+	cmd.Stdout = &strings.Builder{}
+	if _, err := OutputShellCommandAllowingDetach(cmd); err == nil {
+		t.Fatal("error = nil, want exec: Stdout already set")
+	}
+}
+
+func TestDetachHelper(t *testing.T) {
+	switch mode := os.Getenv("NM_SHELLENV_DETACH_HELPER"); mode {
+	case "leader-detaching", "leader-staying":
+		child := exec.Command(os.Args[0], "-test.run=^TestDetachHelper$")
+		ready := os.Getenv("NM_SHELLENV_DETACH_READY")
+		child.Env = append(os.Environ(), "NM_SHELLENV_DETACH_HELPER=child-"+strings.TrimPrefix(mode, "leader-"))
+		// Stdio stays unset (the null device), so the child holds none of the
+		// leader's pipes and only the process group ties it to the call.
+		if err := child.Start(); err != nil {
+			os.Exit(2)
+		}
+		// Exit only once the child has booted, so the grace under test is
+		// measured against the child's own delay and not the test binary's
+		// start-up time.
+		if !waitForHelperReady(ready, 10*time.Second) {
+			os.Exit(3)
+		}
+		_, _ = os.Stdout.WriteString("child " + strconv.Itoa(child.Process.Pid) + "\n")
+		os.Exit(0)
+	case "child-detaching":
+		_ = os.WriteFile(os.Getenv("NM_SHELLENV_DETACH_READY"), []byte("ready"), 0o644)
+		// Long enough that the leader, which polls for the ready file every
+		// 10 ms, has exited and been signalled first; far inside detachGrace.
+		time.Sleep(100 * time.Millisecond)
+		_, _ = syscall.Setsid()
+		time.Sleep(5 * time.Second)
+		os.Exit(0)
+	case "child-staying":
+		_ = os.WriteFile(os.Getenv("NM_SHELLENV_DETACH_READY"), []byte("ready"), 0o644)
+		time.Sleep(30 * time.Second)
+		os.Exit(0)
+	}
+}
