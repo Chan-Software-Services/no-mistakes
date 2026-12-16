@@ -156,7 +156,7 @@ data: {"type":"session.text.delta","data":{"sessionID":"ses_fixture","assistantM
 	if chunks.String() != `{"summary":"final only"}` {
 		t.Fatalf("wrong streamed text: %q", chunks.String())
 	}
-	if result.Usage.InputTokens != 17 || result.Usage.OutputTokens != 5 || result.Usage.CacheReadTokens != 3 || result.Usage.CacheCreationTokens != 2 {
+	if result.Usage.InputTokens != 12 || result.Usage.OutputTokens != 5 || result.Usage.CacheReadTokens != 3 || result.Usage.CacheCreationTokens != 2 {
 		t.Fatalf("wrong usage: %+v", result.Usage)
 	}
 	var model opencodeV2Model
@@ -213,7 +213,7 @@ func TestOpencodeV2_PaginationFindsEarlierToolEffectsBeforeRejectingFinalOutput(
 	if err == nil || !IsStructuredOutputRejected(err) || !opencodeReplayUnsafe(err) {
 		t.Fatalf("schema failure lost tool-evidence fence: %v", err)
 	}
-	if result == nil || result.Usage.InputTokens != 27 {
+	if result == nil || result.Usage.InputTokens != 22 {
 		t.Fatalf("earlier usage lost: %+v", result)
 	}
 	if f.count("GET /api/session/ses_fixture/message") != 2 || f.count("POST /api/session/ses_fixture/prompt") != 1 {
@@ -361,5 +361,41 @@ func TestOpencodeV2_RedirectCannotReceiveThePrivateServerCredential(t *testing.T
 	err := client.json(context.Background(), http.MethodGet, origin.URL+"/api/info", nil, nil)
 	if err == nil || forwarded.Load() || strings.Contains(err.Error(), "fixture-credential") {
 		t.Fatalf("unsafe redirect or error disclosure: forwarded=%v err=%v", forwarded.Load(), err)
+	}
+}
+
+// The fork routes a step's model through RunOpts.Model (agent_model); like V1's
+// message body, V2's session model takes it in place of the profile's model and
+// keeps the profile's effort as the variant.
+func TestOpencodeV2_InvocationModelReplacesTheProfileModel(t *testing.T) {
+	f := &opencodeV2Fixture{pages: []string{v2Page("OK")}}
+	a := v2Agent(f.server(t))
+	a.profile = agentcfg.Profile{Model: "provider-fixture/model-fixture", Effort: "high"}
+	_, err := a.Run(context.Background(), RunOpts{CWD: t.TempDir(), Prompt: "answer", Model: "routed-provider/routed-model"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var model opencodeV2Model
+	if err := json.Unmarshal(f.created["model"], &model); err != nil {
+		t.Fatal(err)
+	}
+	if model.ProviderID != "routed-provider" || model.ID != "routed-model" || model.Variant != "high" {
+		t.Fatalf("routed model lost: %+v", model)
+	}
+}
+
+func TestOpencodeV2_InvocationModelAloneSelectsTheSessionModel(t *testing.T) {
+	f := &opencodeV2Fixture{pages: []string{v2Page("OK")}}
+	a := v2Agent(f.server(t))
+	_, err := a.Run(context.Background(), RunOpts{CWD: t.TempDir(), Prompt: "answer", Model: "routed-provider/routed-model"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var model opencodeV2Model
+	if err := json.Unmarshal(f.created["model"], &model); err != nil {
+		t.Fatal(err)
+	}
+	if model.ProviderID != "routed-provider" || model.ID != "routed-model" || model.Variant != "" {
+		t.Fatalf("routed model lost: %+v", model)
 	}
 }
