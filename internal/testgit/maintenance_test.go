@@ -18,27 +18,10 @@ func TestNoAutoMaintenanceKeepsACommitFromStartingMaintenance(t *testing.T) {
 		t.Fatal(err)
 	}
 	dir := t.TempDir()
-	emptyConfig := filepath.Join(t.TempDir(), "gitconfig")
-	if err := os.WriteFile(emptyConfig, nil, 0o644); err != nil {
-		t.Fatal(err)
-	}
+	emptyConfig := emptyGitConfig(t)
 	git := func(trace string, args ...string) {
 		t.Helper()
-		cmd := exec.Command(gitBin, args...)
-		cmd.Dir = dir
-		// A contributor's own maintenance.auto=false must not make the
-		// plain commit look safe.
-		cmd.Env = append(os.Environ(),
-			"GIT_CONFIG_GLOBAL="+emptyConfig,
-			"GIT_CONFIG_NOSYSTEM=1",
-			"GIT_CONFIG_COUNT=0",
-			"GIT_TRACE2="+trace,
-			"GIT_AUTHOR_NAME=test", "GIT_AUTHOR_EMAIL=test@test.com",
-			"GIT_COMMITTER_NAME=test", "GIT_COMMITTER_EMAIL=test@test.com",
-		)
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("git %v: %v: %s", args, err, out)
-		}
+		runGitIn(t, gitBin, dir, parallelGitEnv(emptyConfig, trace), args...)
 	}
 	traceDir := t.TempDir()
 	git(filepath.Join(traceDir, "init"), "init")
@@ -53,6 +36,123 @@ func TestNoAutoMaintenanceKeepsACommitFromStartingMaintenance(t *testing.T) {
 	git(quiet, append(NoAutoMaintenance(), "commit", "--allow-empty", "-m", "quiet")...)
 	if starts := autoMaintenanceStarts(t, quiet); len(starts) != 0 {
 		t.Fatalf("a commit with NoAutoMaintenance started auto-maintenance: %q", starts)
+	}
+}
+
+// A go test started from a hook under `git -c maintenance.auto=false commit`
+// inherits that option through GIT_CONFIG_PARAMETERS. The parallel test above
+// cannot set it, so this one does, and runs the same plain commit in the
+// environment that test gives git: the commit must still start
+// auto-maintenance, or the parallel test fails under such a parent git.
+func TestParallelGitEnvShutsOutAParentGitsOptions(t *testing.T) {
+	gitBin, err := RealGit()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GIT_CONFIG_PARAMETERS", "'maintenance.auto'='false'")
+	dir := t.TempDir()
+	emptyConfig := emptyGitConfig(t)
+	traceDir := t.TempDir()
+	runGitIn(t, gitBin, dir, parallelGitEnv(emptyConfig, filepath.Join(traceDir, "init")), "init")
+
+	plain := filepath.Join(traceDir, "plain")
+	runGitIn(t, gitBin, dir, parallelGitEnv(emptyConfig, plain), "commit", "--allow-empty", "-m", "plain")
+	if starts := autoMaintenanceStarts(t, plain); len(starts) == 0 {
+		t.Fatalf("a plain commit started no auto-maintenance; trace:\n%s", readFile(t, plain))
+	}
+}
+
+// A go test started from a hook under a git commit or push can inherit
+// GIT_DIR from its parent git. The parallel test above cannot set it, so this
+// one does, pointed at a second repository standing in for the contributor's
+// checkout, and runs the same init and plain commit in the environment that
+// test gives git: both must act on the test's own directory.
+func TestParallelGitEnvShutsOutAParentGitsRepository(t *testing.T) {
+	gitBin, err := RealGit()
+	if err != nil {
+		t.Fatal(err)
+	}
+	emptyConfig := emptyGitConfig(t)
+	traceDir := t.TempDir()
+	parent := t.TempDir()
+	runGitIn(t, gitBin, parent, parallelGitEnv(emptyConfig, filepath.Join(traceDir, "parent-init")), "init")
+	t.Setenv("GIT_DIR", filepath.Join(parent, ".git"))
+
+	dir := t.TempDir()
+	runGitIn(t, gitBin, dir, parallelGitEnv(emptyConfig, filepath.Join(traceDir, "init")), "init")
+	runGitIn(t, gitBin, dir, parallelGitEnv(emptyConfig, filepath.Join(traceDir, "plain")), "commit", "--allow-empty", "-m", "plain")
+
+	if _, err := os.Stat(filepath.Join(dir, ".git")); err != nil {
+		t.Errorf("git init made no repository in the test's directory: %v", err)
+	}
+	if subjects := logSubjects(t, gitBin, filepath.Join(parent, ".git")); subjects != "" {
+		t.Errorf("the plain commit landed in the repository GIT_DIR names: its log is %q", subjects)
+	}
+}
+
+// logSubjects returns the subjects of every commit the repository at gitDir
+// holds, "" when it has none. It names the repository on the command line, so
+// it reads that one whatever GIT_DIR the test process has.
+func logSubjects(t *testing.T, gitBin, gitDir string) string {
+	t.Helper()
+	out, err := exec.Command(gitBin, "--git-dir="+gitDir, "log", "--all", "--format=%s").Output()
+	if err != nil {
+		t.Fatalf("git log in %s: %v", gitDir, err)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+// parallelGitEnv returns the environment a parallel test, which cannot call
+// IgnoreUserGitConfig since that uses t.Setenv, gives a git it starts, so a
+// maintenance.auto=false from outside the test's repository cannot make a
+// plain commit look safe:
+//   - GIT_CONFIG_GLOBAL points at emptyConfig, an empty file, so neither
+//     ~/.gitconfig nor $XDG_CONFIG_HOME/git/config is read;
+//   - GIT_CONFIG_NOSYSTEM keeps the system config out;
+//   - GIT_CONFIG_PARAMETERS is left out of what the test process has: a git
+//     run as `git -c <key>=<value> <cmd>` hands its options to every child
+//     through it, so a go test started from a hook under such a commit or
+//     push would otherwise pass them on;
+//   - GIT_CONFIG_COUNT is 0, so no GIT_CONFIG_KEY_n and GIT_CONFIG_VALUE_n
+//     pairs an agent harness set apply.
+//
+// It builds on Environ, so a GIT_DIR, GIT_WORK_TREE or GIT_INDEX_FILE such a
+// parent git hands its hook cannot point the git at the contributor's
+// checkout instead of the test's directory. It also writes the git's trace to
+// trace and gives it an identity to commit with.
+func parallelGitEnv(emptyConfig, trace string) []string {
+	var env []string
+	for _, kv := range Environ() {
+		if !strings.HasPrefix(kv, "GIT_CONFIG_PARAMETERS=") {
+			env = append(env, kv)
+		}
+	}
+	return append(env,
+		"GIT_CONFIG_GLOBAL="+emptyConfig,
+		"GIT_CONFIG_NOSYSTEM=1",
+		"GIT_CONFIG_COUNT=0",
+		"GIT_TRACE2="+trace,
+		"GIT_AUTHOR_NAME=test", "GIT_AUTHOR_EMAIL=test@test.com",
+		"GIT_COMMITTER_NAME=test", "GIT_COMMITTER_EMAIL=test@test.com",
+	)
+}
+
+func emptyGitConfig(t *testing.T) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "gitconfig")
+	if err := os.WriteFile(path, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func runGitIn(t *testing.T, gitBin, dir string, env []string, args ...string) {
+	t.Helper()
+	cmd := exec.Command(gitBin, args...)
+	cmd.Dir = dir
+	cmd.Env = env
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git %v: %v: %s", args, err, out)
 	}
 }
 
@@ -165,9 +265,53 @@ func TestTurnOffRepoAutoMaintenanceKeepsALocalPushFromStartingMaintenance(t *tes
 	RequireNoAutoMaintenance(t, quiet)
 }
 
-// isolatedGit returns the real git with the contributor's own global and
-// system config out of the way, so their maintenance.auto=false cannot make
-// a check pass.
+// A go test started from a hook under `git -c maintenance.auto=false commit`
+// inherits that option through GIT_CONFIG_PARAMETERS, and an agent harness can
+// hand the same keys through GIT_CONFIG_COUNT pairs. IgnoreUserGitConfig must
+// shut out both, or a check that calls it passes with the test's own switch
+// removed.
+func TestIgnoreUserGitConfigShutsOutConfigFromTheEnvironment(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		env  [][2]string
+	}{
+		{"a parent git's options", [][2]string{
+			{"GIT_CONFIG_PARAMETERS", "'maintenance.auto'='false' 'gc.auto'='0'"},
+		}},
+		{"configuration pairs", [][2]string{
+			{"GIT_CONFIG_COUNT", "2"},
+			{"GIT_CONFIG_KEY_0", "maintenance.auto"}, {"GIT_CONFIG_VALUE_0", "false"},
+			{"GIT_CONFIG_KEY_1", "gc.auto"}, {"GIT_CONFIG_VALUE_1", "0"},
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			gitBin, err := RealGit()
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, kv := range tc.env {
+				t.Setenv(kv[0], kv[1])
+			}
+			IgnoreUserGitConfig(t)
+			setGitIdentity(t)
+			dir := t.TempDir()
+			run(t, gitBin, dir, "init")
+			if out, err := exec.Command(gitBin, "-C", dir, "config", "--get", "maintenance.auto").Output(); err == nil {
+				t.Errorf("maintenance.auto = %q from %s, want it shut out", strings.TrimSpace(string(out)), tc.name)
+			}
+
+			trace := TraceGit(t)
+			run(t, gitBin, dir, "commit", "--allow-empty", "-m", "plain")
+			if starts := autoMaintenanceStarts(t, trace); len(starts) == 0 {
+				t.Fatalf("a plain commit started no auto-maintenance with %s set; trace:\n%s", tc.name, readFile(t, trace))
+			}
+		})
+	}
+}
+
+// isolatedGit returns the real git with the contributor's own config and
+// any config in the environment out of the way, so a maintenance.auto=false
+// from either cannot make a check pass.
 func isolatedGit(t *testing.T) string {
 	t.Helper()
 	gitBin, err := RealGit()
@@ -175,14 +319,18 @@ func isolatedGit(t *testing.T) string {
 		t.Fatal(err)
 	}
 	IgnoreUserGitConfig(t)
-	t.Setenv("GIT_CONFIG_COUNT", "0")
+	setGitIdentity(t)
+	return gitBin
+}
+
+func setGitIdentity(t *testing.T) {
+	t.Helper()
 	for _, kv := range [][2]string{
 		{"GIT_AUTHOR_NAME", "test"}, {"GIT_AUTHOR_EMAIL", "test@test.com"},
 		{"GIT_COMMITTER_NAME", "test"}, {"GIT_COMMITTER_EMAIL", "test@test.com"},
 	} {
 		t.Setenv(kv[0], kv[1])
 	}
-	return gitBin
 }
 
 func run(t *testing.T, gitBin, dir string, args ...string) string {
