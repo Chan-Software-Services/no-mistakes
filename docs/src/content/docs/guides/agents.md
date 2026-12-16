@@ -323,7 +323,8 @@ If a reused OpenCode 1 server refuses a connection, no-mistakes discards it and 
 Its session lifecycle is similar to Rovo Dev: create session, send message, stream SSE events until idle, delete session.
 Structured output is sent as the `json_schema` descriptor at `info.format`, as required by OpenCode 1.17 and later; when native structured output is genuinely absent, it falls back to the common text fallback described above while allowing `null` for optional fields.
 See `internal/agent/opencode*.go` for the authoritative version-specific contracts, including the OpenCode 1 tool-choice retry conditions, transient failure boundaries and prompt-only fallback semantics.
-Each invocation records the model OpenCode reports serving it (the assistant message's `modelID` and `providerID`) and its reasoning tokens (`tokens.reasoning`), failed turns included, so `no-mistakes stats --run <id>` shows what served rather than what was requested.
+On OpenCode 1, each invocation records the model OpenCode reports serving it (the assistant message's `modelID` and `providerID`) and its reasoning tokens (`tokens.reasoning`), failed turns included, so `no-mistakes stats --run <id>` shows what served rather than what was requested.
+On OpenCode 2, an invocation records its reasoning tokens when the message projection reports them, but not a served model: the projection's model identity is not read.
 
 ## Pi
 
