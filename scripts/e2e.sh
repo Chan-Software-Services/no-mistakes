@@ -17,7 +17,7 @@
 #   1. Exact inventory directory (mode 0700) for this suite invocation
 #   2. EXIT/INT/TERM trap that reaps only inventoried temp daemons
 #   3. Concurrency cap via NM_E2E_DAEMON_MAX (default 2)
-#   4. Pre-reap of any leftover inventory from a prior killed wrapper
+#   4. Pre-reap of what prior killed wrappers left in the same parent directory
 #
 # Honest boundary: this EXIT trap does NOT survive SIGKILL of this shell.
 # When the wrapper itself is SIGKILL'd, the on-disk inventory is recovered
