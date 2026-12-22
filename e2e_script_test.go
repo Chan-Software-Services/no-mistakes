@@ -205,16 +205,15 @@ func TestE2EScriptFailsWhenNoPlaceTakesItsInventory(t *testing.T) {
 // a link in the real /tmp, so it is shown on the one in TMPDIR.
 func TestE2EScriptRefusesALinkedInventoryParent(t *testing.T) {
 	t.Parallel()
-
-	tmp := t.TempDir()
-	env := ownInventory(tmp, tmp)
-	target := t.TempDir()
-	if runtime.GOOS != "windows" {
-		if err := os.Symlink(target, inventoryParent(tmp)); err != nil {
-			t.Fatal(err)
-		}
+	if runtime.GOOS == "windows" {
+		t.Skip("scripts/e2e.sh is a bash script")
 	}
-	code, out, tests := runE2EScript(t, env)
+
+	tmp, target := t.TempDir(), t.TempDir()
+	if err := os.Symlink(target, inventoryParent(tmp)); err != nil {
+		t.Fatal(err)
+	}
+	code, out, tests := runE2EScript(t, ownInventory(tmp, tmp))
 	if code != 1 {
 		t.Fatalf("scripts/e2e.sh exited %d, want 1:\n%s", code, out)
 	}

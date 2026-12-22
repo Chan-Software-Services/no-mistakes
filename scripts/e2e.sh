@@ -59,7 +59,8 @@ if [[ "${1:-}" == "--shard" ]]; then
   fi
 fi
 
-# make_inventory <base> makes this run's inventory directory under <base>.
+# make_inventory <base> makes this run's inventory directory under <base> and
+# sets NM_E2E_DAEMON_INVENTORY and its parent. A linked parent ends the script.
 make_inventory() {
   NM_E2E_DAEMON_INVENTORY_PARENT="${1%/}/no-mistakes-e2e-inventories-$(id -u)"
   if [[ -L "$NM_E2E_DAEMON_INVENTORY_PARENT" ]]; then
@@ -73,9 +74,9 @@ make_inventory() {
 if [[ -z "${NM_E2E_DAEMON_INVENTORY:-}" ]]; then
   # The first place is one for the whole machine, so that the next run finds
   # and reaps what a killed one left. A sandboxed run may not write there and
-  # uses its TMPDIR instead: if such a run is SIGKILL'd, only a run with the
-  # same TMPDIR finds its inventory, and otherwise a daemon it left runs until
-  # it is stopped by hand or the machine restarts.
+  # uses its TMPDIR instead: if such a run is SIGKILL'd, only a later run with
+  # the same TMPDIR that is refused too finds its inventory, and otherwise a
+  # daemon it left runs until it is stopped by hand or the machine restarts.
   base="/tmp"
   if [[ -d /private/tmp ]]; then
     base="/private/tmp"

@@ -18,7 +18,7 @@ import (
 // This is the in-process recovery boundary. It does not survive SIGKILL of
 // the test process; scripts/e2e.sh EXIT/INT/TERM trap covers that case for
 // the wrapper shell, and the next suite's pre-reap covers SIGKILL of the
-// wrapper itself via the on-disk inventory.
+// wrapper itself via the on-disk inventory, unless that had to go in TMPDIR.
 func TestMain(m *testing.M) {
 	// A parent git's repository variables are dropped first, since the e2e
 	// tests build repositories with git and start a daemon that runs it: under

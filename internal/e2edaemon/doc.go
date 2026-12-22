@@ -14,6 +14,7 @@
 //     killed or timed-out go-test child still gets inventory reaped.
 //   - A SIGKILL of that same wrapper shell does NOT run its EXIT trap.
 //     Stale inventory on disk is recovered on the next suite start
-//     (TestMain + wrapper pre-reap). Do not claim shell traps survive
-//     SIGKILL of the trapping shell.
+//     (TestMain + wrapper pre-reap), except one the wrapper had to make in
+//     TMPDIR (see scripts/e2e.sh). Do not claim shell traps survive SIGKILL
+//     of the trapping shell.
 package e2edaemon
