@@ -167,6 +167,18 @@ func TestCIWorkflowCanBeStartedByHand(t *testing.T) {
 	}
 }
 
+// CI runs on pull requests to main and to dev, the fork's base branch.
+func TestCIWorkflowRunsOnPullRequestsToMainAndDev(t *testing.T) {
+	t.Parallel()
+
+	wf := loadCIWorkflow(t)
+	pr, _ := wf.On["pull_request"].(map[string]any)
+	branches, _ := pr["branches"].([]any)
+	if !slices.Equal(branches, []any{"main", "dev"}) {
+		t.Fatalf("CI workflow pull_request branches = %v, want exactly main and dev", pr["branches"])
+	}
+}
+
 // The test job runs the whole race-enabled suite unconditionally, then builds
 // the binary.
 func TestCIWorkflowTestJobRunsTheRaceSuiteAndBuilds(t *testing.T) {
