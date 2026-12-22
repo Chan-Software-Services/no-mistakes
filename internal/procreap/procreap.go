@@ -445,7 +445,9 @@ func expandVictims(matched map[int]string, procs []Process, protected map[int]bo
 // terminate asks every victim to exit, then kills whatever is still alive
 // after grace. SIGTERM first is not politeness: a test runner or a worker
 // script given the chance to exit flushes its output and removes its own
-// temporary state, which SIGKILL denies it.
+// temporary state, which SIGKILL denies it. Git removes its lock files on
+// SIGTERM, so a detached auto-maintenance swept here leaves no
+// objects/maintenance.lock in the gate, where SIGKILL would leave one.
 func terminate(victims []Victim, grace time.Duration) {
 	if grace <= 0 {
 		grace = DefaultGrace
