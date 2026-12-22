@@ -66,7 +66,8 @@ test:
 # scripts/e2e.sh owns temporary-daemon inventory + EXIT/INT/TERM reaping so
 # an interrupted or timed-out go test child cannot leave detached e2e
 # daemons behind. Keepalive shells are out of scope. A SIGKILL of the
-# wrapper shell itself does not run its trap; next-run pre-reap recovers.
+# wrapper shell itself does not run its trap; next-run pre-reap recovers,
+# unless the inventory had to go in TMPDIR (see scripts/e2e.sh).
 e2e:
 	@bash scripts/e2e.sh
 

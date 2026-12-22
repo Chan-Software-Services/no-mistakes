@@ -5,12 +5,16 @@ package e2e
 import (
 	"bytes"
 	"context"
+	"errors"
+	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -31,11 +35,8 @@ import (
 // which the daemon refused, and that approval kept yolo from answering the fix
 // review, so the run stayed parked there.
 func TestTUIYoloFixesAGateParkedBeforeAttach(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("the TUI driver uses pty.fork(), which is Unix-only")
-	}
-	if _, err := exec.LookPath("python3"); err != nil {
-		t.Skip("python3 is not installed; it drives the TUI through a pty")
+	if reason := tuiDriverUnavailable(); reason != "" {
+		t.Skip(reason)
 	}
 
 	h := NewHarness(t, SetupOpts{Agent: "claude", Scenario: axiScenario(t)})
@@ -86,6 +87,38 @@ func TestTUIYoloFixesAGateParkedBeforeAttach(t *testing.T) {
 	}
 }
 
+// TestTUIDriverUnavailableOnlySkipsARefusalOffCI pins when a failed open of
+// /dev/ptmx skips the TUI tests.
+func TestTUIDriverUnavailableOnlySkipsARefusalOffCI(t *testing.T) {
+	refused := &fs.PathError{Op: "open", Path: "/dev/ptmx", Err: syscall.EACCES}
+	for _, tc := range []struct {
+		name string
+		err  error
+		ci   string
+		skip bool
+	}{
+		{name: "no error"},
+		{name: "refused off CI", err: refused, skip: true},
+		{name: "refused on CI", err: refused, ci: "true"},
+		{name: "another error off CI", err: errors.New("out of pty devices")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reason := ptyRefusal(tc.err, tc.ci)
+			if !tc.skip {
+				if reason != "" {
+					t.Fatalf("ptyRefusal(%v, %q) = %q, want no reason to skip", tc.err, tc.ci, reason)
+				}
+				return
+			}
+			for _, want := range []string{tc.err.Error(), "CI runs the TUI driver"} {
+				if !strings.Contains(reason, want) {
+					t.Errorf("ptyRefusal(%v, %q) = %q, want it to say %q", tc.err, tc.ci, reason, want)
+				}
+			}
+		})
+	}
+}
+
 // tuiReadyDeadline bounds how long pressYoloInTheTUI waits for the TUI to
 // draw the run before it gives up.
 const tuiReadyDeadline = 60 * time.Second
@@ -95,11 +128,41 @@ const tuiReadyDeadline = 60 * time.Second
 // response would land.
 const yoloStandAsideWindow = 8 * time.Second
 
+// tuiDriverUnavailable returns why a test skips the TUI driver here, or an
+// empty string when the test should run it. The driver is a python3 script, because the TUI behaves
+// as it does for an operator only on a pseudo-terminal, which it opens with
+// pty.fork(). A missing tool or a sandbox's refusal is no product regression,
+// so the caller says which instead of failing in a way that reads like one.
+func tuiDriverUnavailable() string {
+	if runtime.GOOS == "windows" {
+		return "the TUI driver uses pty.fork(), which is Unix-only"
+	}
+	if _, err := exec.LookPath("python3"); err != nil {
+		return "python3 is not installed; it drives the TUI through a pty"
+	}
+	ptmx, err := os.OpenFile("/dev/ptmx", os.O_RDWR, 0)
+	if err == nil {
+		ptmx.Close()
+	}
+	return ptyRefusal(err, os.Getenv("CI"))
+}
+
+// ptyRefusal returns why a failed open of /dev/ptmx skips the TUI driver, or an
+// empty string: a sandbox may refuse a session every pseudo-terminal. ci is the
+// CI variable, which GitHub sets; a refusal never skips the driver there. Any
+// other failure is a broken machine, which the driver's own error has to show.
+func ptyRefusal(err error, ci string) string {
+	if !errors.Is(err, fs.ErrPermission) || ci != "" {
+		return ""
+	}
+	return fmt.Sprintf("this session may open no pseudo-terminal (%v); CI runs the TUI driver", err)
+}
+
 // pressYoloInTheTUI attaches the real TUI to worktree through a pty
 // (testdata/tui_yolo_driver.py), presses y once the screen shows ready,
 // keeps the TUI open for after, quits it, and returns everything it drew. The
-// caller skips first where the driver cannot run (Windows, no python3). A
-// driver failure fails the test with the driver's own report.
+// caller asks tuiDriverUnavailable first. A driver failure fails the test with
+// the driver's own report.
 func pressYoloInTheTUI(t *testing.T, h *Harness, worktree, ready string, after time.Duration) string {
 	t.Helper()
 	driver, err := filepath.Abs(filepath.Join("testdata", "tui_yolo_driver.py"))

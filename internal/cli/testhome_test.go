@@ -77,3 +77,61 @@ func TestTestHomeChildWritesAReadOnlyTree(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// testTmpdirChildEnv gates TestTestDirectoriesChild, which only the child run
+// started by TestTestDirectoriesStayInsideTMPDIR may run. Its value is the
+// TMPDIR that child was given.
+const testTmpdirChildEnv = "NM_CLI_TMPDIR_CHILD"
+
+// The CLI tests used to make their daemon directories in /tmp whatever TMPDIR
+// said, so a run confined to writing in its own TMPDIR failed before its first
+// test with "mkdir /tmp/nm-cli-test-...: permission denied". This runs the
+// package's own TestMain in a child, with the run's own TMPDIR when that is
+// short enough and is not /tmp, else a directory this test makes in /tmp, and
+// has the child check where its directories went.
+func TestTestDirectoriesStayInsideTMPDIR(t *testing.T) {
+	if os.Getenv(testTmpdirChildEnv) != "" {
+		t.Skip("running as the child")
+	}
+	binary, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A run's own short TMPDIR is handed to the child as it is, since a
+	// directory below it could be too long for a socket. /tmp is not, since
+	// the directories would land there whether or not they follow TMPDIR.
+	childTmp := testhome.SocketBase()
+	if filepath.Clean(childTmp) == "/tmp" {
+		childTmp, err = os.MkdirTemp(childTmp, "nm-t-")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = testhome.RemoveAll(childTmp) })
+	}
+
+	cmd := exec.Command(binary, "-test.run=^TestTestDirectoriesChild$", "-test.count=1", "-test.v")
+	cmd.Env = append(os.Environ(), "TMPDIR="+childTmp, testhome.BaseEnv+"=", testTmpdirChildEnv+"="+childTmp)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("child run: %v\n%s", err, out)
+	}
+	if !strings.Contains(string(out), "--- PASS: TestTestDirectoriesChild") {
+		t.Fatalf("the child did not run its check:\n%s", out)
+	}
+}
+
+func TestTestDirectoriesChild(t *testing.T) {
+	want := os.Getenv(testTmpdirChildEnv)
+	if want == "" {
+		t.Skip("only a child run of TestTestDirectoriesStayInsideTMPDIR checks its directories")
+	}
+	for name, dir := range map[string]string{
+		"NM_HOME":               os.Getenv("NM_HOME"),
+		"HOME":                  os.Getenv("HOME"),
+		"makeSocketSafeTempDir": makeSocketSafeTempDir(t),
+	} {
+		if filepath.Dir(dir) != filepath.Clean(want) {
+			t.Errorf("%s is %s, want a directory in TMPDIR %s", name, dir, want)
+		}
+	}
+}

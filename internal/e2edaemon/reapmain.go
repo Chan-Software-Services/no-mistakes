@@ -4,7 +4,8 @@
 //
 // Suite-wrapper reaper entrypoint. Invoked from scripts/e2e.sh on EXIT/INT/TERM.
 // Does not claim to survive SIGKILL of the wrapper shell itself; next-run
-// recovery (TestMain + pre-reap) covers that case via the on-disk inventory.
+// recovery (TestMain + pre-reap) covers that case via the on-disk inventory,
+// unless that had to go in TMPDIR (see scripts/e2e.sh).
 package main
 
 import (

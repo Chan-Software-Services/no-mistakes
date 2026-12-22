@@ -17,11 +17,12 @@
 #   1. Exact inventory directory (mode 0700) for this suite invocation
 #   2. EXIT/INT/TERM trap that reaps only inventoried temp daemons
 #   3. Concurrency cap via NM_E2E_DAEMON_MAX (default 2)
-#   4. Pre-reap of any leftover inventory from a prior killed wrapper
+#   4. Pre-reap of what prior killed wrappers left in the same parent directory
 #
 # Honest boundary: this EXIT trap does NOT survive SIGKILL of this shell.
 # When the wrapper itself is SIGKILL'd, the on-disk inventory is recovered
-# on the next suite start (this script's pre-reap + package TestMain).
+# on the next suite start (this script's pre-reap + package TestMain), unless
+# it had to go in TMPDIR (see where the inventory is made, below).
 # Child go-test interruption/timeout/SIGKILL is covered: this shell still
 # runs the trap and reaps.
 set -u
@@ -29,11 +30,12 @@ set -u
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT" || exit 1
 
-# The whole suite's cap is half again over CI's slowest whole-package run
-# (477s before it was sharded). A shard's cap covers each of its go test
+# The whole suite's cap is sized for a busy machine: ./internal/e2e takes 435s
+# on CI and 2.4 times that on a loaded 7-core machine, about 1044s. CI does not
+# use it, since it runs shards. A shard's cap covers each of its go test
 # processes: its share of ./internal/e2e, which is about a third of the
 # package with three shards, and on shard 1 the steps packages.
-WHOLE_TIMEOUT=720s
+WHOLE_TIMEOUT=1800s
 SHARD_TIMEOUT=480s
 E2E_PKGS=./internal/e2e/...
 STEPS_PKGS=./internal/pipeline/steps/...
@@ -57,18 +59,31 @@ if [[ "${1:-}" == "--shard" ]]; then
   fi
 fi
 
+# make_inventory <base> makes this run's inventory directory under <base> and
+# sets NM_E2E_DAEMON_INVENTORY and its parent. A linked parent ends the script.
+make_inventory() {
+  NM_E2E_DAEMON_INVENTORY_PARENT="${1%/}/no-mistakes-e2e-inventories-$(id -u)"
+  if [[ -L "$NM_E2E_DAEMON_INVENTORY_PARENT" ]]; then
+    exit 1
+  fi
+  mkdir -p "$NM_E2E_DAEMON_INVENTORY_PARENT" &&
+    chmod 700 "$NM_E2E_DAEMON_INVENTORY_PARENT" &&
+    NM_E2E_DAEMON_INVENTORY="$(mktemp -d "${NM_E2E_DAEMON_INVENTORY_PARENT}/run-XXXXXX")"
+}
+
 if [[ -z "${NM_E2E_DAEMON_INVENTORY:-}" ]]; then
+  # The first place is one for the whole machine, so that the next run finds
+  # and reaps what a killed one left. A sandboxed run may not write there and
+  # uses its TMPDIR instead: if such a run is SIGKILL'd, only a later run with
+  # the same TMPDIR that is refused too finds its inventory, and otherwise a
+  # daemon it left runs until it is stopped by hand or the machine restarts.
   base="/tmp"
   if [[ -d /private/tmp ]]; then
     base="/private/tmp"
   fi
-  NM_E2E_DAEMON_INVENTORY_PARENT="${base}/no-mistakes-e2e-inventories-$(id -u)"
-  if [[ -L "$NM_E2E_DAEMON_INVENTORY_PARENT" ]]; then
-    exit 1
+  if ! make_inventory "$base" 2>/dev/null; then
+    make_inventory "${TMPDIR:-/tmp}" || exit 1
   fi
-  mkdir -p "$NM_E2E_DAEMON_INVENTORY_PARENT" || exit 1
-  chmod 700 "$NM_E2E_DAEMON_INVENTORY_PARENT" || exit 1
-  NM_E2E_DAEMON_INVENTORY="$(mktemp -d "${NM_E2E_DAEMON_INVENTORY_PARENT}/run-XXXXXX")" || exit 1
   export NM_E2E_DAEMON_INVENTORY
   export NM_E2E_DAEMON_INVENTORY_PARENT
   chmod 700 "$NM_E2E_DAEMON_INVENTORY" || exit 1

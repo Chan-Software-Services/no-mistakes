@@ -15,6 +15,7 @@ import (
 
 	"github.com/kunchenguid/no-mistakes/internal/ipc"
 	"github.com/kunchenguid/no-mistakes/internal/paths"
+	"github.com/kunchenguid/no-mistakes/internal/testhome"
 	"github.com/kunchenguid/no-mistakes/internal/types"
 )
 
@@ -112,7 +113,7 @@ func TestDaemonStopDirFallsBackWhenWorkDirMoved(t *testing.T) {
 // getRuns, and returns a harness that reads its runs from it.
 func serveRuns(t *testing.T, getRuns func() (ipc.GetRunsResult, error)) *Harness {
 	t.Helper()
-	nmHome, err := os.MkdirTemp("/tmp", "nm-e2e-")
+	nmHome, err := os.MkdirTemp(testhome.SocketBase(), "nm-e2e-")
 	if err != nil {
 		t.Fatalf("MkdirTemp: %v", err)
 	}
