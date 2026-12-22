@@ -8,7 +8,8 @@ import (
 
 // maxSocketBase is the longest base a Unix socket's path still fits under:
 // macOS takes 103 bytes, and 50 are kept for what a test makes under the base,
-// the longest being e2edaemon's 47 (nmh-<10 digits>/nm-e2e-pid-reused/nmhome/socket).
+// the longest socket path there being e2edaemon's 46
+// (/nmh-<10 digits>/nm-e2e-interrupt/nmhome/socket).
 // macOS's default TMPDIR takes 56 once resolved, so it does not fit.
 const maxSocketBase = 103 - 50
 

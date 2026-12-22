@@ -128,8 +128,8 @@ const tuiReadyDeadline = 60 * time.Second
 // response would land.
 const yoloStandAsideWindow = 8 * time.Second
 
-// tuiDriverUnavailable returns why the TUI driver cannot run here, or an empty
-// string when it can. The driver is a python3 script, because the TUI behaves
+// tuiDriverUnavailable returns why a test skips the TUI driver here, or an
+// empty string when the test should run it. The driver is a python3 script, because the TUI behaves
 // as it does for an operator only on a pseudo-terminal, which it opens with
 // pty.fork(). A missing tool or a sandbox's refusal is no product regression,
 // so the caller says which instead of failing in a way that reads like one.
@@ -149,8 +149,8 @@ func tuiDriverUnavailable() string {
 
 // ptyRefusal returns why a failed open of /dev/ptmx skips the TUI driver, or an
 // empty string: a sandbox may refuse a session every pseudo-terminal. ci is the
-// CI variable, which GitHub sets; the driver always runs there. Any other
-// failure is a broken machine, which the driver's own error has to show.
+// CI variable, which GitHub sets; a refusal never skips the driver there. Any
+// other failure is a broken machine, which the driver's own error has to show.
 func ptyRefusal(err error, ci string) string {
 	if !errors.Is(err, fs.ErrPermission) || ci != "" {
 		return ""

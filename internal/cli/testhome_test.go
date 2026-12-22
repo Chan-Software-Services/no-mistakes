@@ -86,8 +86,9 @@ const testTmpdirChildEnv = "NM_CLI_TMPDIR_CHILD"
 // The CLI tests used to make their daemon directories in /tmp whatever TMPDIR
 // said, so a run confined to writing in its own TMPDIR failed before its first
 // test with "mkdir /tmp/nm-cli-test-...: permission denied". This runs the
-// package's own TestMain in a child with a TMPDIR of this test's own and has
-// the child say where its directories went.
+// package's own TestMain in a child, with the run's own TMPDIR when that is
+// short enough and is not /tmp, else a directory this test makes in /tmp, and
+// has the child check where its directories went.
 func TestTestDirectoriesStayInsideTMPDIR(t *testing.T) {
 	if os.Getenv(testTmpdirChildEnv) != "" {
 		t.Skip("running as the child")
