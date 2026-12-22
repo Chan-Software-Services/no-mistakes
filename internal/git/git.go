@@ -99,6 +99,7 @@ func runInDirWithEnvRaw(ctx context.Context, dir string, extraEnv []string, args
 }
 
 func runInDirWithEnvAndInputRaw(ctx context.Context, dir string, extraEnv []string, input string, args ...string) ([]byte, error) {
+	clearStaleMaintenanceLock(dir, args, extraEnv)
 	cmd := exec.CommandContext(ctx, "git", args...)
 	cmd.Dir = dir
 	cmd.Env = append(nonInteractiveEnvForContext(ctx, dir), extraEnv...)
@@ -106,13 +107,17 @@ func runInDirWithEnvAndInputRaw(ctx context.Context, dir string, extraEnv []stri
 		cmd.Stdin = strings.NewReader(input)
 	}
 	winproc.Harden(cmd)
-	// OutputShellCommand captures stdout only, so unlike cmd.Output it never
-	// fills ExitError.Stderr. Capture stderr explicitly or the git error text
-	// below silently becomes empty.
+	// OutputShellCommandAllowingDetach captures stdout only, so unlike
+	// cmd.Output it never fills ExitError.Stderr. Capture stderr explicitly or
+	// the git error text below silently becomes empty.
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	shellenv.ConfigureShellCommand(cmd)
-	out, err := shellenv.OutputShellCommand(cmd)
+	// A fetch, commit, merge, pull or am starts git's auto-maintenance as it
+	// finishes, detached into a session of its own a moment later; the group
+	// is not ended until it has had the time to leave (see
+	// shellenv.OutputShellCommandAllowingDetach).
+	out, err := shellenv.OutputShellCommandAllowingDetach(cmd)
 	if err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			err = fmt.Errorf("%w (%v)", ctxErr, err)
