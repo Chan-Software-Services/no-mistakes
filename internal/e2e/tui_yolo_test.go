@@ -119,6 +119,25 @@ func TestTUIDriverUnavailableOnlySkipsARefusalOffCI(t *testing.T) {
 	}
 }
 
+// TestTUIDriverWithoutPython3SkipsOnlyOffCI pins that a CI runner with no
+// python3 runs the TUI tests, which then fail at the driver's start: the e2e
+// shards run go test without -v, so a skip would leave no trace in a job's log.
+func TestTUIDriverWithoutPython3SkipsOnlyOffCI(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the TUI driver is Unix-only, python3 or not")
+	}
+	t.Setenv("PATH", t.TempDir())
+
+	t.Setenv("CI", "")
+	if reason := tuiDriverUnavailable(); !strings.Contains(reason, "python3 is not installed") {
+		t.Errorf("off CI, tuiDriverUnavailable() = %q, want it to skip for the missing python3", reason)
+	}
+	t.Setenv("CI", "true")
+	if reason := tuiDriverUnavailable(); reason != "" {
+		t.Errorf("on CI, tuiDriverUnavailable() = %q, want no reason to skip", reason)
+	}
+}
+
 // tuiReadyDeadline bounds how long pressYoloInTheTUI waits for the TUI to
 // draw the run before it gives up.
 const tuiReadyDeadline = 60 * time.Second
@@ -129,15 +148,18 @@ const tuiReadyDeadline = 60 * time.Second
 const yoloStandAsideWindow = 8 * time.Second
 
 // tuiDriverUnavailable returns why a test skips the TUI driver here, or an
-// empty string when the test should run it. The driver is a python3 script, because the TUI behaves
-// as it does for an operator only on a pseudo-terminal, which it opens with
-// pty.fork(). A missing tool or a sandbox's refusal is no product regression,
-// so the caller says which instead of failing in a way that reads like one.
+// empty string when the test should run it. The driver is a python3 script,
+// because the TUI behaves as it does for an operator only on a
+// pseudo-terminal, which it opens with pty.fork(). Off CI a missing python3 or
+// a sandbox's refusal is no product regression, so the caller says which
+// instead of failing in a way that reads like one. On CI, which the CI
+// variable marks, neither skips: the shards' go test names no skipped test, so
+// the test runs and the driver fails it.
 func tuiDriverUnavailable() string {
 	if runtime.GOOS == "windows" {
 		return "the TUI driver uses pty.fork(), which is Unix-only"
 	}
-	if _, err := exec.LookPath("python3"); err != nil {
+	if _, err := exec.LookPath("python3"); err != nil && os.Getenv("CI") == "" {
 		return "python3 is not installed; it drives the TUI through a pty"
 	}
 	ptmx, err := os.OpenFile("/dev/ptmx", os.O_RDWR, 0)
