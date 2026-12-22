@@ -4,9 +4,7 @@ package e2e
 
 import (
 	"os"
-	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -548,16 +546,8 @@ func prConversationSection(body string) string {
 // pseudo-terminal, turns yolo on at a gate carrying an open question, and
 // requires the gate to still be parked afterwards.
 func TestReviewConversationTUIYoloLeavesTheQuestionOpen(t *testing.T) {
-	// The driver needs a pty to make the TUI behave as it does for an
-	// operator, so it is a python3 script using pty.fork(): Unix-only, and on
-	// a machine with no python3 this is a missing tool rather than a product
-	// regression. Skipping says which, instead of failing the suite in a way
-	// that reads like a defect.
-	if runtime.GOOS == "windows" {
-		t.Skip("the TUI driver uses pty.fork(), which is Unix-only")
-	}
-	if _, err := exec.LookPath("python3"); err != nil {
-		t.Skip("python3 is not installed; it drives the TUI through a pty")
+	if reason := tuiDriverUnavailable(); reason != "" {
+		t.Skip(reason)
 	}
 
 	h := NewHarness(t, SetupOpts{Agent: "claude", Scenario: reviewConversationScenario(t)})
@@ -800,24 +790,22 @@ func TestReviewConversationUnreadableQuestionHistoryNeedsAHuman(t *testing.T) {
 
 	// The TUI's yolo is the second automatic resolver, and a carve-out on only
 	// one of them is what let a question reach the fixer before.
-	if runtime.GOOS != "windows" {
-		if _, lookErr := exec.LookPath("python3"); lookErr == nil {
-			rendered := pressYoloInTheTUI(t, h, fw, branch, yoloStandAsideWindow)
-			if !strings.Contains(rendered, "end yolo") {
-				t.Fatalf("yolo mode never engaged in the TUI:\n%s", rendered)
-			}
-			after := h.RunInfo(gated.ID)
-			step, ok := findStep(after.Steps, types.StepReview)
-			if !ok {
-				t.Fatal("review step vanished")
-			}
-			if step.Status != types.StepStatusAwaitingApproval {
-				t.Fatalf("review step status = %s after yolo, want still awaiting_approval", step.Status)
-			}
-			t.Logf("TUI screen after pressing yolo at the unreadable-history gate:\n%s", lastScreenFrame(rendered))
-		} else {
-			t.Log("python3 is not installed; the TUI half of this gate was not driven")
+	if reason := tuiDriverUnavailable(); reason != "" {
+		t.Logf("the TUI half of this gate was not driven: %s", reason)
+	} else {
+		rendered := pressYoloInTheTUI(t, h, fw, branch, yoloStandAsideWindow)
+		if !strings.Contains(rendered, "end yolo") {
+			t.Fatalf("yolo mode never engaged in the TUI:\n%s", rendered)
 		}
+		after := h.RunInfo(gated.ID)
+		step, ok := findStep(after.Steps, types.StepReview)
+		if !ok {
+			t.Fatal("review step vanished")
+		}
+		if step.Status != types.StepStatusAwaitingApproval {
+			t.Fatalf("review step status = %s after yolo, want still awaiting_approval", step.Status)
+		}
+		t.Logf("TUI screen after pressing yolo at the unreadable-history gate:\n%s", lastScreenFrame(rendered))
 	}
 
 	// An answer names its own cause and writes nothing.
