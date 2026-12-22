@@ -28,7 +28,7 @@ func RunShellCommand(cmd *exec.Cmd) error {
 		return err
 	}
 	if len(pipes) > 0 {
-		return runShellCommandWithOutputPipes(cmd, pipes)
+		return runShellCommandWithOutputPipes(cmd, pipes, 0)
 	}
 	oomBase, oomOK := OOMKillBaseline()
 	if err := StartShellCommand(cmd); err != nil {
@@ -48,6 +48,35 @@ func OutputShellCommand(cmd *exec.Cmd) ([]byte, error) {
 	var stdout bytes.Buffer
 	cmd.Stdout = &stdout
 	err := RunShellCommand(cmd)
+	return stdout.Bytes(), err
+}
+
+// OutputShellCommandAllowingDetach is OutputShellCommand for a command whose
+// descendants may daemonize themselves after it exits: git starts its
+// auto-maintenance (`git maintenance run --auto --detach`, `git gc --auto`)
+// as it finishes, and that child leaves the command's process group with
+// setsid a moment later, still holding objects/maintenance.lock. Ending the
+// group the instant the leader exits can kill the child before it leaves, and
+// the lock it held is never removed.
+//
+// The one difference from OutputShellCommand is that, once the leader has
+// exited, the group is given up to detachGrace to empty on its own before it
+// is ended. A descendant still in the group after that is ended exactly as
+// OutputShellCommand ends it, so a hung hook child or a credential-cache
+// daemon is still reaped, at most detachGrace later. A command that leaves
+// nothing behind returns without waiting.
+func OutputShellCommandAllowingDetach(cmd *exec.Cmd) ([]byte, error) {
+	if cmd.Stdout != nil {
+		return nil, errors.New("exec: Stdout already set")
+	}
+	var stdout bytes.Buffer
+	cmd.Stdout = &stdout
+	pipes, err := prepareShellOutputPipes(cmd)
+	if err != nil {
+		return nil, err
+	}
+	// A bytes.Buffer is never an *os.File, so stdout always has a pipe.
+	err = runShellCommandWithOutputPipes(cmd, pipes, detachGrace)
 	return stdout.Bytes(), err
 }
 
@@ -107,7 +136,11 @@ func newShellOutputPipe(dst io.Writer) (shellOutputPipe, error) {
 	return shellOutputPipe{reader: reader, writer: writer, dst: dst}, nil
 }
 
-func runShellCommandWithOutputPipes(cmd *exec.Cmd, pipes []shellOutputPipe) error {
+// runShellCommandWithOutputPipes runs cmd with its output copied through
+// pipes. Once the leader exits, the command's process group is given up to
+// detachGrace to empty on its own before it is terminated; zero ends it at
+// once.
+func runShellCommandWithOutputPipes(cmd *exec.Cmd, pipes []shellOutputPipe, detachGrace time.Duration) error {
 	oomBase, oomOK := OOMKillBaseline()
 	if err := StartShellCommand(cmd); err != nil {
 		closeShellOutputPipes(pipes)
@@ -129,6 +162,7 @@ func runShellCommandWithOutputPipes(cmd *exec.Cmd, pipes []shellOutputPipe) erro
 	waitCh := make(chan error, 1)
 	go func() {
 		err := AttributeOOMKill(oomBase, oomOK, cmd.Wait())
+		awaitGroupDetach(cmd, detachGrace)
 		TerminateShellCommandGroup(cmd)
 		waitCh <- err
 	}()
