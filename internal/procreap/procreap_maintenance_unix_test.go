@@ -144,7 +144,8 @@ exec sleep 60
 
 // TestSweepMaintenanceTestLeavesAnInheritedRepositoryAlone runs the sweep test
 // under GIT_DIR naming another repository, as a go test started from a git hook
-// inherits it, and requires that repository unchanged.
+// inherits it, and requires that repository's HEAD commit, index and config
+// unchanged.
 func TestSweepMaintenanceTestLeavesAnInheritedRepositoryAlone(t *testing.T) {
 	testgit.IgnoreUserGitConfig(t)
 	repo := t.TempDir()
