@@ -2,8 +2,11 @@ package main
 
 import (
 	"os"
+	"slices"
 	"strings"
 	"testing"
+
+	"gopkg.in/yaml.v3"
 )
 
 // TestGuardGeneratedFilesWorkflowCoversReleasePleaseArtifacts pins the list of
@@ -90,5 +93,28 @@ func TestGuardGeneratedFilesWorkflowTriggersOnPushedCommits(t *testing.T) {
 		if !strings.Contains(content, typ) {
 			t.Errorf("workflow must trigger on pull_request type %q", typ)
 		}
+	}
+}
+
+// TestGuardGeneratedFilesWorkflowRunsOnPullRequestsToMainAndDev ensures the
+// guard runs on pull requests to main and to dev, the fork's base branch.
+func TestGuardGeneratedFilesWorkflowRunsOnPullRequestsToMainAndDev(t *testing.T) {
+	data, err := os.ReadFile(".github/workflows/guard-generated-files.yml")
+	if err != nil {
+		t.Fatalf("read workflow: %v", err)
+	}
+	var wf struct {
+		On struct {
+			PullRequest struct {
+				Branches []string `yaml:"branches"`
+			} `yaml:"pull_request"`
+		} `yaml:"on"`
+	}
+	if err := yaml.Unmarshal(data, &wf); err != nil {
+		t.Fatalf("parse workflow: %v", err)
+	}
+
+	if got := wf.On.PullRequest.Branches; !slices.Equal(got, []string{"main", "dev"}) {
+		t.Fatalf("workflow pull_request branches = %q, want exactly main and dev", got)
 	}
 }
