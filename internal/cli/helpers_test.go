@@ -80,13 +80,9 @@ func TestMain(m *testing.M) {
 	// a hook that inherited them, those gits would act on the contributor's
 	// checkout (testgit.DropParentRepoEnv).
 	testgit.DropParentRepoEnv()
-	// The daemon sockets under NM_HOME need a short path, so off Windows the
-	// directories go in /tmp rather than a possibly long TMPDIR.
-	base := ""
-	if runtime.GOOS != "windows" {
-		base = "/tmp"
-	}
-	dirs, err := testhome.Setup("nm-cli", base)
+	// The daemon sockets under NM_HOME need a short path, which SocketBase
+	// gives.
+	dirs, err := testhome.Setup("nm-cli", testhome.SocketBase())
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
@@ -329,11 +325,7 @@ func cleanupWorktree(t *testing.T, repoDir, wtDir string) {
 func makeSocketSafeTempDir(t *testing.T) string {
 	t.Helper()
 
-	base := os.TempDir()
-	if runtime.GOOS != "windows" {
-		base = "/tmp"
-	}
-	dir, err := os.MkdirTemp(base, "nmh-")
+	dir, err := os.MkdirTemp(testhome.SocketBase(), "nmh-")
 	if err != nil {
 		t.Fatal(err)
 	}

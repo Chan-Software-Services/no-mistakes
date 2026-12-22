@@ -10,16 +10,19 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/kunchenguid/no-mistakes/internal/testhome"
 )
 
-// labRoot creates a mode-0700 isolation root under /private/tmp (or /tmp).
+// labRoot creates a mode-0700 isolation root under testhome.SocketBase(),
+// resolved, since a daemon is matched by the root on its command line.
 func labRoot(t *testing.T) string {
 	t.Helper()
-	base := "/tmp"
-	if st, err := os.Stat("/private/tmp"); err == nil && st.IsDir() {
-		base = "/private/tmp"
+	base, err := filepath.EvalSymlinks(testhome.SocketBase())
+	if err != nil {
+		t.Fatalf("resolve socket base: %v", err)
 	}
-	dir, err := os.MkdirTemp(base, "nm-e2e-own-test-*")
+	dir, err := os.MkdirTemp(base, "nmh-")
 	if err != nil {
 		t.Fatalf("MkdirTemp: %v", err)
 	}

@@ -14,15 +14,12 @@ import (
 	"time"
 
 	"github.com/kunchenguid/no-mistakes/internal/e2edaemon"
+	"github.com/kunchenguid/no-mistakes/internal/testhome"
 )
 
 func TestDaemonRunUsesProvidedRoot(t *testing.T) {
 	h := NewHarness(t, SetupOpts{Agent: "claude"})
-	base := os.TempDir()
-	if base == "/var/folders" || strings.HasPrefix(base, "/var/folders/") {
-		base = "/tmp"
-	}
-	rootDir, err := os.MkdirTemp(base, "nmh-")
+	rootDir, err := os.MkdirTemp(testhome.SocketBase(), "nmh-")
 	if err != nil {
 		t.Fatal(err)
 	}
