@@ -29,14 +29,27 @@ esac
 exit 0
 `
 
+// fakeMktempForE2EScript is a `mktemp` that refuses a template outside
+// FAKE_MKTEMP_ONLY, as a sandbox that holds writes to one directory does, and
+// is otherwise the real one at FAKE_MKTEMP_REAL. With FAKE_MKTEMP_ONLY unset
+// it refuses nothing.
+const fakeMktempForE2EScript = `#!/bin/sh
+for template; do :; done
+case "$template" in
+"${FAKE_MKTEMP_ONLY:+$FAKE_MKTEMP_ONLY/}"*) exec "$FAKE_MKTEMP_REAL" "$@" ;;
+esac
+printf "mktemp: failed to create directory via template '%s': Permission denied\n" "$template" >&2
+exit 1
+`
+
 // e2eScriptTests is the fake package's test list, out of order on purpose.
 var e2eScriptTests = []string{
 	"TestUserJourneyGrok", "TestAlpha", "TestUserJourneyClaude", "TestZulu",
 	"TestMike", "TestUserJourneyCodex", "TestBravo",
 }
 
-// runE2EScript runs scripts/e2e.sh with the fake go first on PATH and returns
-// its exit code, its output, and the `go test` invocations it made, the
+// runE2EScript runs scripts/e2e.sh with the fake go and mktemp first on PATH
+// and returns its exit code, its output, and the `go test` invocations it made, the
 // inventory reaper's `go run` left out.
 func runE2EScript(t *testing.T, env map[string]string, args ...string) (int, string, []string) {
 	t.Helper()
@@ -44,7 +57,13 @@ func runE2EScript(t *testing.T, env map[string]string, args ...string) (int, str
 		t.Skip("scripts/e2e.sh is a bash script")
 	}
 	bin := t.TempDir()
-	if err := os.WriteFile(filepath.Join(bin, "go"), []byte(fakeGoForE2EScript), 0o755); err != nil {
+	for name, script := range map[string]string{"go": fakeGoForE2EScript, "mktemp": fakeMktempForE2EScript} {
+		if err := os.WriteFile(filepath.Join(bin, name), []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mktemp, err := exec.LookPath("mktemp")
+	if err != nil {
 		t.Fatal(err)
 	}
 	logPath := filepath.Join(t.TempDir(), "go.log")
@@ -58,6 +77,7 @@ func runE2EScript(t *testing.T, env map[string]string, args ...string) (int, str
 	cmd.Env = append(cmd.Env,
 		"PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"),
 		"FAKE_GO_LOG="+logPath,
+		"FAKE_MKTEMP_REAL="+mktemp,
 		"FAKE_GO_TESTS="+strings.Join(e2eScriptTests, " "),
 		// A caller-owned inventory, so the script makes none under /tmp.
 		"NM_E2E_DAEMON_INVENTORY="+t.TempDir(),
@@ -102,8 +122,8 @@ func runPattern(t *testing.T, line string) []string {
 }
 
 // With no arguments the script runs the whole suite in one `go test` run, as local
-// `make e2e` and the project's local checks do, under a cap half again over
-// CI's slowest whole-package run.
+// `make e2e` and the project's local checks do, under a cap sized for a loaded
+// machine.
 func TestE2EScriptRunsTheWholeSuiteByDefault(t *testing.T) {
 	t.Parallel()
 
@@ -111,9 +131,102 @@ func TestE2EScriptRunsTheWholeSuiteByDefault(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("scripts/e2e.sh exited %d:\n%s", code, out)
 	}
-	want := []string{"test -tags=e2e -count=1 -timeout 720s ./internal/e2e/... ./internal/pipeline/steps/..."}
+	want := []string{"test -tags=e2e -count=1 -timeout 1800s ./internal/e2e/... ./internal/pipeline/steps/..."}
 	if !slices.Equal(tests, want) {
 		t.Fatalf("go test invocations = %q, want %q", tests, want)
+	}
+}
+
+// ownInventory makes the script choose its inventory itself, with tmp as its
+// TMPDIR, and has mktemp refuse every template outside writable, so /tmp too.
+func ownInventory(tmp, writable string) map[string]string {
+	return map[string]string{
+		"NM_E2E_DAEMON_INVENTORY": "",
+		"TMPDIR":                  tmp,
+		"FAKE_MKTEMP_ONLY":        writable,
+	}
+}
+
+// inventoryParent is the directory the script makes its inventories in, under
+// base.
+func inventoryParent(base string) string {
+	return filepath.Join(base, fmt.Sprintf("no-mistakes-e2e-inventories-%d", os.Getuid()))
+}
+
+// A sandboxed run may not write in /tmp: the inventory goes in its TMPDIR, the
+// suite runs, and the run's own directory is removed.
+func TestE2EScriptKeepsItsInventoryInTMPDIRWhenTmpIsRefused(t *testing.T) {
+	t.Parallel()
+
+	tmp := t.TempDir()
+	code, out, tests := runE2EScript(t, ownInventory(tmp, tmp))
+	if code != 0 {
+		t.Fatalf("scripts/e2e.sh exited %d:\n%s", code, out)
+	}
+	if len(tests) != 1 {
+		t.Fatalf("go test invocations = %q, want one", tests)
+	}
+	if strings.Contains(out, "Permission denied") {
+		t.Errorf("the first place's refusal was printed:\n%s", out)
+	}
+	entries, err := os.ReadDir(inventoryParent(tmp))
+	if err != nil {
+		t.Fatalf("no inventory parent in TMPDIR: %v", err)
+	}
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), "run-") {
+			t.Errorf("the run left its inventory %s behind", entry.Name())
+		}
+	}
+}
+
+func TestE2EScriptFailsWhenNoPlaceTakesItsInventory(t *testing.T) {
+	t.Parallel()
+
+	tmp := t.TempDir()
+	code, out, tests := runE2EScript(t, ownInventory(tmp, t.TempDir()))
+	if code != 1 {
+		t.Fatalf("scripts/e2e.sh exited %d, want 1:\n%s", code, out)
+	}
+	if len(tests) != 0 {
+		t.Errorf("go test invocations = %q, want none", tests)
+	}
+	want := fmt.Sprintf("failed to create directory via template '%s/run-XXXXXX': Permission denied", inventoryParent(tmp))
+	if !strings.Contains(out, want) {
+		t.Errorf("output does not say %q:\n%s", want, out)
+	}
+	if n := strings.Count(out, "mktemp:"); n != 1 {
+		t.Errorf("output holds %d mktemp errors, want only the second place's:\n%s", n, out)
+	}
+}
+
+// A linked parent could put the inventory anywhere, so it ends the script. The
+// check is one line of the function both places go through; a test may not put
+// a link in the real /tmp, so it is shown on the one in TMPDIR.
+func TestE2EScriptRefusesALinkedInventoryParent(t *testing.T) {
+	t.Parallel()
+
+	tmp := t.TempDir()
+	env := ownInventory(tmp, tmp)
+	target := t.TempDir()
+	if runtime.GOOS != "windows" {
+		if err := os.Symlink(target, inventoryParent(tmp)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	code, out, tests := runE2EScript(t, env)
+	if code != 1 {
+		t.Fatalf("scripts/e2e.sh exited %d, want 1:\n%s", code, out)
+	}
+	if len(tests) != 0 {
+		t.Errorf("go test invocations = %q, want none", tests)
+	}
+	entries, err := os.ReadDir(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 0 {
+		t.Errorf("the script wrote %v through the link", entries)
 	}
 }
 
