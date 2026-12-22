@@ -164,7 +164,8 @@ func isAllowedTempRoot(nmHome string) bool {
 		}
 	}
 	// Require a temp-looking path segment. Harness uses nm-e2e-*; daemon_run
-	// tests use nmh-*; suite labs use nm-e2e-keepalive / private/tmp prefixes.
+	// tests and this package's labs use nmh-*; suite labs use nm-e2e-keepalive
+	// or sit under a tmp directory.
 	lower := strings.ToLower(nmHome)
 	if strings.Contains(lower, string(filepath.Separator)+"nm-e2e") ||
 		strings.Contains(lower, string(filepath.Separator)+"nm-eval-") ||
