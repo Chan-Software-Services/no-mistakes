@@ -2,11 +2,13 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"time"
 
+	tea "github.com/charmbracelet/bubbletea"
 	"github.com/kunchenguid/no-mistakes/internal/daemon"
 	"github.com/kunchenguid/no-mistakes/internal/db"
 	"github.com/kunchenguid/no-mistakes/internal/ipc"
@@ -115,6 +117,9 @@ func attachRun(ctx context.Context, w io.Writer, runID string, rootDefault bool,
 				res, wErr = runWizardWithSkip(ctx, p, state, skipSteps, waitFn)
 			}
 			if wErr != nil {
+				if res.Pushed && errors.Is(wErr, tea.ErrInterrupted) {
+					fmt.Fprintf(w, "  Pushed %s and its run goes on. Attach with `no-mistakes attach`.\n", res.TargetBranch)
+				}
 				return wErr
 			}
 			if res.Success {

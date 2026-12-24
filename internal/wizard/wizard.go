@@ -15,6 +15,7 @@ import (
 
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/kunchenguid/no-mistakes/internal/teaprogram"
 	"github.com/kunchenguid/no-mistakes/internal/termtitle"
 )
 
@@ -732,7 +733,16 @@ func (m Model) runWaitForRun() tea.Cmd {
 
 // Run invokes the wizard as an interactive bubbletea program. Returns the
 // terminal Result describing what happened.
+//
+// A stop signal that lands as the wizard closes on a push returns
+// tea.ErrInterrupted beside that Result, so the caller does not go on to the
+// run's screen.
 func Run(cfg Config) (Result, error) {
+	return run(cfg)
+}
+
+// run is Run with further program options, for tests.
+func run(cfg Config, extra ...tea.ProgramOption) (Result, error) {
 	baseCtx := cfg.Context
 	if baseCtx == nil {
 		baseCtx = context.Background()
@@ -749,12 +759,16 @@ func Run(cfg Config) (Result, error) {
 		options = append(options, tea.WithOutput(cfg.Output))
 	}
 	defer resetTerminalTitle(cfg.Output)
-	p := tea.NewProgram(m, options...)
-	final, err := p.Run()
+	final, stopped, err := teaprogram.Run(m, append(options, extra...)...)
+	fm, ok := final.(Model)
+	if stopped && ok && fm.success {
+		res := fm.Result()
+		res.Err = tea.ErrInterrupted
+		return res, res.Err
+	}
 	if err != nil {
 		return Result{Err: err}, err
 	}
-	fm, ok := final.(Model)
 	if !ok {
 		return Result{}, errors.New("wizard: unexpected terminal model type")
 	}

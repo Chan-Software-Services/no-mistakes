@@ -9,6 +9,7 @@ import (
 	"github.com/kunchenguid/no-mistakes/internal/branchsync"
 	"github.com/kunchenguid/no-mistakes/internal/cimonitor"
 	"github.com/kunchenguid/no-mistakes/internal/ipc"
+	"github.com/kunchenguid/no-mistakes/internal/teaprogram"
 	"github.com/kunchenguid/no-mistakes/internal/termtitle"
 	"github.com/kunchenguid/no-mistakes/internal/types"
 )
@@ -541,8 +542,13 @@ func Run(socketPath string, client *ipc.Client, run *ipc.RunInfo, latestVersion 
 		model.syncRecover = func(keepLocal bool) branchsync.State { return service.Recover(context.Background(), keepLocal) }
 		model.refreshCachedSync()
 	}
-	p := tea.NewProgram(model, tea.WithAltScreen())
-	_, err := p.Run()
+	return runScreen(model)
+}
+
+// runScreen runs model as the TUI's screen until it ends. extra is for tests.
+func runScreen(model tea.Model, extra ...tea.ProgramOption) error {
+	options := append([]tea.ProgramOption{tea.WithAltScreen()}, extra...)
+	_, _, err := teaprogram.Run(model, options...)
 	return err
 }
 
