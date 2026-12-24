@@ -40,8 +40,8 @@ func TestRootWizardStopSignalWhileClosingAfterAPushOpensNoRunScreen(t *testing.T
 			}
 
 			// A stand-in daemon, which has the run once the push has happened.
-			// The real one would run in this process and take the signal as
-			// its own.
+			// One from startTestDaemon would run in this process and take
+			// the signal as its own.
 			var pushed atomic.Bool
 			srv := ipc.NewServer()
 			srv.Handle(ipc.MethodHealth, func(context.Context, json.RawMessage) (interface{}, error) {

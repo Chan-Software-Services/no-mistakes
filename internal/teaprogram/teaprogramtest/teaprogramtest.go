@@ -62,7 +62,7 @@ func Once(match func(tea.Msg) bool, do func()) tea.ProgramOption {
 // AnyMsg accepts every message: the first one shows the screen is up.
 func AnyMsg(tea.Msg) bool { return true }
 
-// Quit accepts the message a program ends on.
+// Quit accepts tea.QuitMsg, the message a program quits on without an error.
 func Quit(msg tea.Msg) bool {
 	_, ok := msg.(tea.QuitMsg)
 	return ok
