@@ -162,17 +162,14 @@ func (a *opencodeAgent) sendMessage(ctx context.Context, baseURL, sessionID, pro
 // model always yields the two fields opencode requires; opencode calls reasoning
 // effort a provider-specific "variant".
 //
-// A non-empty model is the invocation's own (RunOpts.Model, validated at config
-// load) and replaces the profile's model; the profile's effort still applies.
+// model is the invocation's own (RunOpts.Model); requestedModel chooses between
+// it and the profile's.
 func (a *opencodeAgent) messageBody(prompt, model string, schema json.RawMessage) map[string]any {
 	body := map[string]any{
 		"role":  "user",
 		"parts": []map[string]string{{"type": "text", "text": prompt}},
 	}
-	if model == "" {
-		model = a.profile.Model
-	}
-	if provider, modelID, ok := agentcfg.SplitProviderModel(model); ok {
+	if provider, modelID, ok := agentcfg.SplitProviderModel(a.requestedModel(model)); ok {
 		body["model"] = map[string]string{"providerID": provider, "modelID": modelID}
 	}
 	if a.profile.Effort != "" {
@@ -188,6 +185,22 @@ func (a *opencodeAgent) messageBody(prompt, model string, schema json.RawMessage
 		}
 	}
 	return body
+}
+
+// requestedModel is the one place that chooses the provider/model an invocation
+// asks opencode for, on both OpenCode versions: V1 sends it in the session
+// message (messageBody), V2 with the session it creates (runV2).
+//
+// A non-empty invocation model is the invocation's own (RunOpts.Model, the
+// agent_model routing, validated at config load) and replaces the profile's
+// model; the profile's effort still applies. Empty means neither is set:
+// messageBody then sends no model, and runV2 sends one only when the profile
+// has an effort, which it attaches to the location's default model.
+func (a *opencodeAgent) requestedModel(invocation string) string {
+	if invocation != "" {
+		return invocation
+	}
+	return a.profile.Model
 }
 
 func (a *opencodeAgent) abortSession(baseURL, sessionID string) {
