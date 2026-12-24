@@ -63,7 +63,7 @@ func assertServedModels(t *testing.T, h *Harness, runID string, routeOf func(db.
 		t.Fatalf("stats --run printed no invocation table:\n%s", out)
 	}
 	// The table is tab-aligned, so a row's MODEL cell starts at the header's
-	// first MODEL column (the second MODEL is model time).
+	// MODEL column, which comes before MODEL TIME.
 	lines := strings.Split(strings.TrimSpace(table[1]), "\n")
 	col := strings.Index(lines[0], "MODEL")
 	if col < 0 {

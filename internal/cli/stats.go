@@ -131,10 +131,12 @@ func renderRunAgentPerf(w io.Writer, database *db.DB, runID string) error {
 	}
 	fmt.Fprintln(w, "\"-\" means the field was not reported for that invocation (unknown), which is distinct from a recorded 0.")
 
-	// Table 1: session, timing split, activity, workload, and findings.
+	// Table 1: session, timing split, activity, workload, and findings. MODEL
+	// is the served model and MODEL TIME the model's share of DURATION; every
+	// title is used once, so each column can be named.
 	fmt.Fprintln(w)
 	tw := tabwriter.NewWriter(w, 2, 4, 2, ' ', 0)
-	fmt.Fprintln(tw, "STEP\tROUND\tPURPOSE\tAGENT\tMODEL\tSESSION\tKEY\tDURATION\tMODEL\tSUBPROC\tRT\tTOOLS (w/t/e/r/g/o)\tFIND\tWORK (f/l)\tFALLBACK\tEXIT")
+	fmt.Fprintln(tw, "STEP\tROUND\tPURPOSE\tAGENT\tMODEL\tSESSION\tKEY\tDURATION\tMODEL TIME\tSUBPROC\tRT\tTOOLS (w/t/e/r/g/o)\tFIND\tWORK (f/l)\tFALLBACK\tEXIT")
 	for _, inv := range invocations {
 		exit := inv.ExitStatus
 		if inv.FailureCategory != "" && inv.FailureCategory != inv.ExitStatus {
