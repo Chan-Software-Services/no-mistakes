@@ -74,6 +74,8 @@ Always shown. Asks whether to push the current branch to the `no-mistakes` gate.
 
 If the push succeeds, the interactive wizard stays visible in a brief `waiting for run…` state while the daemon registers the new run, then hands off to the main TUI and attaches. If no run appears in time, the wizard exits with an error instead of silently falling through, and points you at the gate's `notify-push.log` for hook diagnostics.
 
+A `SIGINT` or `SIGTERM` that lands while the wizard is closing for that hand-off ends the command instead: the run goes on, and `no-mistakes attach` opens it.
+
 The goal is to keep the setup path short. If you already have a branch, it does
 not ask for one. If everything is already committed, it skips straight to push.
 
