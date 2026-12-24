@@ -688,9 +688,11 @@ func newClaudeStdinHelperAgent(t *testing.T) *claudeAgent {
 	if err != nil {
 		t.Fatalf("current test executable: %v", err)
 	}
+	// The block helper loops until it is killed; the time limit, longer than
+	// any deadline its callers fail on, ends one that nothing killed.
 	return &claudeAgent{
 		bin:                    exe,
-		extraArgs:              []string{"-test.run=^TestClaudeStdinHelper$", "--"},
+		extraArgs:              []string{"-test.run=^TestClaudeStdinHelper$", "-test.timeout=1m", "--"},
 		disableProjectSettings: true,
 	}
 }
