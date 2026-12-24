@@ -29,8 +29,8 @@ import (
 // Git 2.55 and later hands the lock to the detached child, whose signal handler
 // removes it on SIGTERM, so a sweep that sent SIGKILL first fails here. Git
 // 2.47 to 2.54 releases the lock when the maintenance parent exits, which
-// leaves the child nothing to leave behind. Older git never detaches, so the
-// test skips there.
+// leaves the child nothing to leave behind. Before 2.47 the maintenance that
+// holds the lock never detaches, so the test skips there.
 func TestSweepRunWorktreeLeavesNoMaintenanceLock(t *testing.T) {
 	requireCWDLookup(t)
 	testgit.IgnoreUserGitConfig(t)
@@ -63,7 +63,7 @@ func TestSweepRunWorktreeLeavesNoMaintenanceLock(t *testing.T) {
 		t.Fatalf("parse %q: %v", version, err)
 	}
 	if major < 2 || (major == 2 && minor < 47) {
-		t.Skip("git runs auto-maintenance in the foreground (before 2.47), so there is no detached child to race")
+		t.Skip("before 2.47 the maintenance that holds the lock never detaches, so there is no detached child to race")
 	}
 	write := func(path, content string, mode os.FileMode) {
 		t.Helper()
@@ -145,7 +145,7 @@ exec sleep 60
 // TestSweepMaintenanceTestLeavesAnInheritedRepositoryAlone runs the sweep test
 // under GIT_DIR naming another repository, as a go test started from a git hook
 // inherits it, and requires that repository's HEAD commit, index and config
-// unchanged.
+// unchanged. Where the sweep test skips, this one checks nothing.
 func TestSweepMaintenanceTestLeavesAnInheritedRepositoryAlone(t *testing.T) {
 	testgit.IgnoreUserGitConfig(t)
 	repo := t.TempDir()
@@ -182,7 +182,8 @@ func TestSweepMaintenanceTestLeavesAnInheritedRepositoryAlone(t *testing.T) {
 
 // TestSweepMaintenanceTestSkipsAGitThatNeverDetaches runs the sweep test with a
 // git first on PATH that reports 2.43 and is otherwise the real one, and
-// requires it to skip: before 2.47 git runs auto-maintenance in the foreground.
+// requires it to skip: before 2.47 the maintenance that holds the lock never
+// detaches.
 func TestSweepMaintenanceTestSkipsAGitThatNeverDetaches(t *testing.T) {
 	requireCWDLookup(t)
 	realGit, err := testgit.RealGit()
