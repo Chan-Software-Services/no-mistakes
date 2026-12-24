@@ -399,9 +399,10 @@ a value below 1, is a configuration error. Because a later-round fixer may be a
 harness that cannot resume sessions, fixer session reuse is reported for every
 fixer a run can use: configuring a non-resumable `fixer_after_round` turns fix
 turns cold for the whole run rather than handing round 3 a session it cannot
-resume. `no-mistakes stats --run <id>` shows the agent and served model per
-invocation alongside its round, so which tier served which round is visible
-after the fact.
+resume. `no-mistakes stats --run <id>` shows each invocation's agent alongside
+its round, and its served model when the harness reports one (`MODEL` reads `-`
+when it does not, as on OpenCode 2), so which tier served which round is visible
+after the fact wherever the tiers differ in agent or in reported model.
 
 Both roles can use the same harness with different models. Reviews and rereviews
 always run fresh; only review fixes reuse the fixer's session when
@@ -442,7 +443,8 @@ The `document` key also routes the combined document+lint housekeeping pass, bec
 A step without a key carries no per-step model, so it runs on [`agent_config.opencode.model`](#agent_config) when set, else on opencode's own default.
 Reasoning effort is not routed: `agent_config.opencode.effort` applies to every invocation, routed or not.
 
-Only `opencode` is accepted, because it is the one harness whose model rides each session message; every other harness fixes its model in argv when it starts.
+Only `opencode` is accepted, because it is the one harness whose model is chosen for each invocation: OpenCode 1 takes it with each session message, and OpenCode 2 with the session created for the invocation.
+Every other harness that takes a model takes it in its launch arguments.
 Use `agent_config` and `review_agents` for those harnesses.
 These are refused at config load, each naming the key: a harness other than `opencode`, an unknown key (the error lists the valid ones), an empty value (delete the key instead), and a value that is not `provider/model`.
 
