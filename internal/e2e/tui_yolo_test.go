@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kunchenguid/no-mistakes/internal/ipc"
 	"github.com/kunchenguid/no-mistakes/internal/types"
 )
 
@@ -58,14 +59,16 @@ func TestTUIYoloFixesAGateParkedBeforeAttach(t *testing.T) {
 
 	// Yolo answers both gates while the TUI is open: it fixes the parked
 	// finding, and the rereview parks the step again as a fix review, which it
-	// approves. The fake agent's fix and rereview take well under a second, so
-	// the window above covers both; the wait below covers the daemon finishing
-	// the run.
-	screen := pressYoloInTheTUI(t, h, fw, branch, 3*time.Second)
+	// approves. Only the TUI answers them, so it stays open until the daemon has
+	// finished the run: a window a busy machine outlasted quit it before the fix
+	// review parked, and the run stayed parked there.
+	var run *ipc.RunInfo
+	screen := pressYoloInTheTUI(t, h, fw, branch, yoloFinishDeadline, func() {
+		run = h.WaitForRun(branch, yoloFinishDeadline)
+	})
 	if !strings.Contains(screen, "end yolo") {
 		t.Fatalf("yolo mode never engaged in the TUI:\n%s", screen)
 	}
-	run := h.WaitForRun(branch, 90*time.Second)
 	if run.Status != types.RunCompleted {
 		t.Fatalf("run ended %s after yolo's fix, want completed; TUI screen:\n%s", run.Status, lastScreenFrame(screen))
 	}
@@ -147,6 +150,10 @@ const tuiReadyDeadline = 60 * time.Second
 // response would land.
 const yoloStandAsideWindow = 8 * time.Second
 
+// yoloFinishDeadline bounds the wait for a run yolo answers to finish. It is
+// counted from the TUI driver's start, so it holds the TUI's own startup too.
+const yoloFinishDeadline = tuiReadyDeadline + 90*time.Second
+
 // tuiDriverUnavailable returns why a test skips the TUI driver here, or an
 // empty string when the test should run it. The driver is a python3 script,
 // because the TUI behaves as it does for an operator only on a
@@ -182,10 +189,11 @@ func ptyRefusal(err error, ci string) string {
 
 // pressYoloInTheTUI attaches the real TUI to worktree through a pty
 // (testdata/tui_yolo_driver.py), presses y once the screen shows ready,
-// keeps the TUI open for after, quits it, and returns everything it drew. The
-// caller asks tuiDriverUnavailable first. A driver failure fails the test with
-// the driver's own report.
-func pressYoloInTheTUI(t *testing.T, h *Harness, worktree, ready string, after time.Duration) string {
+// keeps the TUI open for after, or until until returns when it is not nil,
+// quits it, and returns everything it drew. The caller asks
+// tuiDriverUnavailable first. A driver failure fails the test with the driver's
+// own report.
+func pressYoloInTheTUI(t *testing.T, h *Harness, worktree, ready string, after time.Duration, until func()) string {
 	t.Helper()
 	driver, err := filepath.Abs(filepath.Join("testdata", "tui_yolo_driver.py"))
 	if err != nil {
@@ -199,9 +207,30 @@ func pressYoloInTheTUI(t *testing.T, h *Harness, worktree, ready string, after t
 		strconv.FormatFloat(after.Seconds(), 'f', -1, 64))
 	cmd.Env = os.Environ()
 	cmd.Stderr = &stderr
-	screen, err := cmd.Output()
+	var screen bytes.Buffer
+	cmd.Stdout = &screen
+	// The driver quits early when its stdin closes, so it stays open for after.
+	stdin, err := cmd.StdinPipe()
 	if err != nil {
-		t.Fatalf("drive the TUI: %v\n%s\nscreen:\n%s", err, strings.TrimSpace(stderr.String()), screen)
+		t.Fatalf("open the TUI driver's stdin: %v", err)
 	}
-	return string(screen)
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start the TUI driver: %v", err)
+	}
+	if until != nil {
+		// An until that fails the test still quits the TUI and says what it showed.
+		defer func() {
+			if cmd.ProcessState == nil {
+				stdin.Close()
+				err := cmd.Wait()
+				t.Logf("TUI driver: %v\n%s\nlast screen:\n%s", err, strings.TrimSpace(stderr.String()), lastScreenFrame(screen.String()))
+			}
+		}()
+		until()
+		stdin.Close()
+	}
+	if err := cmd.Wait(); err != nil {
+		t.Fatalf("drive the TUI: %v\n%s\nscreen:\n%s", err, strings.TrimSpace(stderr.String()), screen.String())
+	}
+	return screen.String()
 }

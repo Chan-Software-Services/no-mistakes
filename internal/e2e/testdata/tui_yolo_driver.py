@@ -6,8 +6,11 @@ argv: <no-mistakes binary> <workdir> <keys> <ready-text> <ready-deadline-seconds
 The keys are sent once the screen shows <ready-text> (the run's branch), which
 the TUI draws only after it has started and is reading its input: a key sent
 before then is dropped and yolo never engages. A screen that never shows it by
-the deadline exits 2 with what was drawn. The seconds after the keys are the
-window in which a wrongly sent response would land, so they stay fixed.
+the deadline exits 2 with what was drawn. After the keys the TUI stays open for
+<seconds-after-keys>, or until stdin closes, whichever is first: a test that
+waits for what yolo does closes stdin once it has seen it, and one that requires
+yolo to stand aside leaves it open, so those seconds are the window in which a
+wrongly sent response would land.
 
 The driver answers the terminal queries the TUI sends at startup, as an
 operator's terminal does: the background-colour query (OSC 11, answered with a
@@ -47,12 +50,14 @@ def answer_queries():
             os.write(fd, reply)
             answered[i] += 1
 
-def drain(seconds, until=None):
+def drain(seconds, until=None, stdin=()):
     end = time.time() + seconds
     while time.time() < end:
         if until is not None and until in buf:
             return True
-        r, _, _ = select.select([fd], [], [], 0.2)
+        r, _, _ = select.select([fd, *stdin], [], [], 0.2)
+        if 0 in r and not os.read(0, 1024):
+            return
         if fd in r:
             try:
                 chunk = os.read(fd, 65536)
@@ -65,8 +70,11 @@ def drain(seconds, until=None):
     return until is not None and until in buf
 
 def stop():
+    # SIGKILL, not SIGTERM: bubbletea's signal handler sends its quit to the
+    # event loop unguarded, so a SIGTERM that reaches a TUI already quitting
+    # can deadlock it, and the wait below then never returns.
     try:
-        os.kill(pid, signal.SIGTERM)
+        os.kill(pid, signal.SIGKILL)
     except ProcessLookupError:
         pass
     os.waitpid(pid, 0)
@@ -79,8 +87,10 @@ if not drain(ready_deadline, until=ready):
 for key in keys:
     os.write(fd, key.encode())
     drain(0.4)
-drain(post)
+drain(post, stdin=(0,))
 os.write(fd, b"q")
-drain(1.0)
+# The pty ends when the TUI exits, which returns here at once. A busy machine
+# takes seconds to quit it, so only a TUI that q did not end is killed.
+drain(10.0)
 stop()
 sys.stdout.write(buf.decode("utf-8", "replace"))

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/kunchenguid/no-mistakes/internal/ipc"
@@ -604,7 +605,11 @@ func TestWaitForProcessExitRetriesTransientInspectionErrors(t *testing.T) {
 		daemonProcessRunning = originalProcessRunning
 	})
 
-	waitForProcessExit(4242, 50*time.Millisecond)
+	// The bubble's clock moves only while the wait sleeps, so a busy machine
+	// cannot spend the window before the third check.
+	synctest.Test(t, func(*testing.T) {
+		waitForProcessExit(4242, 50*time.Millisecond)
+	})
 
 	if checks < 3 {
 		t.Fatalf("waitForProcessExit stopped after %d checks, want at least 3", checks)

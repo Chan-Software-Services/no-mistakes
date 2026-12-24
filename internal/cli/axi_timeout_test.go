@@ -84,9 +84,11 @@ func TestDriveRun_SlowGetRunRetriesAfterHealthProbe(t *testing.T) {
 }
 
 func TestDriveRun_GetRunRPCErrorIsNotRetried(t *testing.T) {
-	setDriveGetRunTimeout(t, 60*time.Millisecond)
+	// Longer than a busy machine takes to answer, so the daemon's own error is
+	// the only thing that can fail the read.
+	setDriveGetRunTimeout(t, time.Minute)
 
-	var healthCalls atomic.Int32
+	var healthCalls, getRunCalls atomic.Int32
 	socketPath := filepath.Join(makeSocketSafeTempDir(t), "rpc-fail.sock")
 	srv := ipc.NewServer()
 	srv.Handle(ipc.MethodHealth, func(context.Context, json.RawMessage) (interface{}, error) {
@@ -94,7 +96,12 @@ func TestDriveRun_GetRunRPCErrorIsNotRetried(t *testing.T) {
 		return &ipc.HealthResult{Status: "ok"}, nil
 	})
 	srv.Handle(ipc.MethodGetRun, func(context.Context, json.RawMessage) (interface{}, error) {
-		return nil, errors.New("database unavailable")
+		// Only the first read fails, so a retry of the error ends the drive
+		// instead of looping on it.
+		if getRunCalls.Add(1) == 1 {
+			return nil, errors.New("database unavailable")
+		}
+		return &ipc.GetRunResult{Run: &ipc.RunInfo{ID: "run-1", Status: types.RunCompleted}}, nil
 	})
 	srv.HandleStream(ipc.MethodSubscribe, hangSubscribe)
 	startIPCServer(t, srv, socketPath)
