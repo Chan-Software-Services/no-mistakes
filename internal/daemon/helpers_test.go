@@ -465,12 +465,12 @@ func seedParkedCIRun(t *testing.T, p *paths.Paths, d *db.DB, repoID string) *db.
 	return run
 }
 
-// writeMockGHHoldingPRState puts a gh on PATH that authenticates and, asked for
-// pull request 42's state, waits for the returned release file before it
-// answers "OPEN". It logs each call's arguments to the returned log before it
-// waits, so a test can tell that the lookup is in flight. After about two
-// minutes it stops waiting and answers anyway, so a test that fails before it
-// releases leaves no gh behind.
+// writeMockGHHoldingPRState writes into dir, for the caller to put on PATH, a gh
+// that authenticates and, asked for pull request 42's state, waits for the
+// returned release file before it answers "OPEN". It logs each call's
+// arguments to the returned log before it waits, so a test can tell that the
+// lookup is in flight. After about two minutes it stops waiting and answers
+// anyway, so a test that fails before it releases leaves no gh behind.
 func writeMockGHHoldingPRState(t *testing.T, dir string) (ghDir, logPath, releasePath string) {
 	t.Helper()
 	logPath = filepath.Join(dir, "gh.log")
