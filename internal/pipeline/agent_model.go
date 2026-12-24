@@ -71,8 +71,9 @@ func (a *agentModelRoutingAgent) logOnce(model, key string) {
 	case key == "":
 		a.log(fmt.Sprintf("no agent_model override configured for step %s; running on agent default", a.stepName))
 	case harness != string(types.AgentOpenCode):
-		// Only the opencode adapter takes a model per message; any other
-		// harness fixed its model at launch and silently ignores this one.
+		// Only the opencode adapter takes a model for each invocation; any
+		// other harness fixed its model at launch and silently ignores this
+		// one.
 		a.log(fmt.Sprintf("agent_model override %q configured for step %s (key %s) but agent %q ignores per-step model overrides; running on agent default", model, a.stepName, key, harness))
 	default:
 		a.log(fmt.Sprintf("using agent_model override for step %s: %s (key %s)", a.stepName, model, key))

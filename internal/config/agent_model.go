@@ -10,8 +10,10 @@ import (
 )
 
 // agentModelHarness is the one harness agent_model may route. Only the
-// opencode adapter takes a model per message; every other native harness fixes
-// its model in argv when it starts, which a per-step value cannot change.
+// opencode adapter takes a model for each invocation (OpenCode 1 with each
+// session message, OpenCode 2 with the session it creates for the invocation);
+// every other native harness fixes its model in argv when it starts, which a
+// per-step value cannot change.
 const agentModelHarness = types.AgentOpenCode
 
 // agentModelKeys is every agent_model key, and the one place to extend
