@@ -588,8 +588,9 @@ func TestWaitForProcessExitRetriesTransientInspectionErrors(t *testing.T) {
 	originalProcessRunning := daemonProcessRunning
 	checks := 0
 	daemonProcessRunning = func(pid int) (bool, error) {
+		// Errorf, not Fatalf: this runs on the synctest bubble's goroutine.
 		if pid != 4242 {
-			t.Fatalf("daemonProcessRunning pid = %d, want 4242", pid)
+			t.Errorf("daemonProcessRunning pid = %d, want 4242", pid)
 		}
 		checks++
 		switch checks {

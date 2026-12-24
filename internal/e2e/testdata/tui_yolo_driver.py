@@ -50,12 +50,13 @@ def answer_queries():
             os.write(fd, reply)
             answered[i] += 1
 
-def drain(seconds, until=None, stdin=()):
+def drain(seconds, until=None, quit_on_stdin_eof=False):
     end = time.time() + seconds
+    watched = [fd, 0] if quit_on_stdin_eof else [fd]
     while time.time() < end:
         if until is not None and until in buf:
             return True
-        r, _, _ = select.select([fd, *stdin], [], [], 0.2)
+        r, _, _ = select.select(watched, [], [], 0.2)
         if 0 in r and not os.read(0, 1024):
             return
         if fd in r:
@@ -87,7 +88,7 @@ if not drain(ready_deadline, until=ready):
 for key in keys:
     os.write(fd, key.encode())
     drain(0.4)
-drain(post, stdin=(0,))
+drain(post, quit_on_stdin_eof=True)
 os.write(fd, b"q")
 # The pty ends when the TUI exits, which returns here at once. A busy machine
 # takes seconds to quit it, so only a TUI that q did not end is killed.

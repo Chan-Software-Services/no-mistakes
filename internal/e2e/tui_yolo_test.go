@@ -189,10 +189,11 @@ func ptyRefusal(err error, ci string) string {
 
 // pressYoloInTheTUI attaches the real TUI to worktree through a pty
 // (testdata/tui_yolo_driver.py), presses y once the screen shows ready,
-// keeps the TUI open for after, or until until returns when it is not nil,
-// quits it, and returns everything it drew. The caller asks
+// keeps the TUI open for after, or less when until is not nil and returns
+// sooner, quits it, and returns everything it drew. The caller asks
 // tuiDriverUnavailable first. A driver failure fails the test with the driver's
-// own report.
+// own report, which with an until comes only once until has returned or failed
+// the test.
 func pressYoloInTheTUI(t *testing.T, h *Harness, worktree, ready string, after time.Duration, until func()) string {
 	t.Helper()
 	driver, err := filepath.Abs(filepath.Join("testdata", "tui_yolo_driver.py"))
@@ -209,7 +210,8 @@ func pressYoloInTheTUI(t *testing.T, h *Harness, worktree, ready string, after t
 	cmd.Stderr = &stderr
 	var screen bytes.Buffer
 	cmd.Stdout = &screen
-	// The driver quits early when its stdin closes, so it stays open for after.
+	// The driver quits early when its stdin closes, so this pipe stays open until
+	// until has returned.
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		t.Fatalf("open the TUI driver's stdin: %v", err)
