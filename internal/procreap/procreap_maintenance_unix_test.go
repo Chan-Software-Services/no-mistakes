@@ -210,7 +210,7 @@ exec '` + realGit + `' "$@"
 // runSweepMaintenanceTest runs TestSweepRunWorktreeLeavesNoMaintenanceLock in a
 // child of this test binary, with env added to its environment.
 func runSweepMaintenanceTest(env ...string) (string, error) {
-	cmd := exec.Command(os.Args[0], "-test.run=^TestSweepRunWorktreeLeavesNoMaintenanceLock$", "-test.v")
+	cmd := exec.Command(os.Args[0], "-test.run=^TestSweepRunWorktreeLeavesNoMaintenanceLock$", "-test.v", "-test.timeout=1m")
 	cmd.Env = append(os.Environ(), env...)
 	out, err := cmd.CombinedOutput()
 	return string(out), err

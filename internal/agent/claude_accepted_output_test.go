@@ -173,7 +173,9 @@ func runClaudeStreamHelper() {
 	}
 	_, _ = os.Stdout.Write(data)
 	if pidFile := os.Getenv("NM_CLAUDE_HELPER_GRANDCHILD_PID"); pidFile != "" {
-		child := exec.Command(os.Args[0], "-test.run=^TestClaudeStdinHelper$")
+		// The grandchild loops until it is killed; the time limit ends one
+		// that nothing killed.
+		child := exec.Command(os.Args[0], "-test.run=^TestClaudeStdinHelper$", "-test.timeout=1m")
 		child.Env = append(os.Environ(), "NM_CLAUDE_STDIN_HELPER=grandchild")
 		if err := child.Start(); err != nil {
 			os.Exit(7)

@@ -100,7 +100,7 @@ func TestGitSafeEnv_StampsGateRoleMarker(t *testing.T) {
 }
 
 func TestGitSafeEnvIsObservedBySpawnedProcess(t *testing.T) {
-	cmd := exec.Command(os.Args[0], "-test.run=^TestAgentEnvProbe$")
+	cmd := exec.Command(os.Args[0], "-test.run=^TestAgentEnvProbe$", "-test.timeout=1m")
 	cmd.Env = gitSafeEnv(t.TempDir(), []string{
 		"NM_HOME=/isolated/eval",
 		GateRoleEnvVar + "=0",

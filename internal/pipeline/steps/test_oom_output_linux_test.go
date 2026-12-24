@@ -35,7 +35,7 @@ func TestTestStep_OutOfMemoryKeepsTheCommandOutputInTheStepLog(t *testing.T) {
 		"-p", "MemorySwapMax=0",
 		"-p", "OOMPolicy=continue",
 		"--",
-		os.Args[0], "-test.run", "^TestTestStep_OutOfMemoryKeepsTheCommandOutputInTheStepLog$", "-test.count=1", "-test.v")
+		os.Args[0], "-test.run", "^TestTestStep_OutOfMemoryKeepsTheCommandOutputInTheStepLog$", "-test.count=1", "-test.v", "-test.timeout=1m")
 	cmd.Env = append(os.Environ(), "NM_STEPS_OOM_INNER=1")
 	out, err := cmd.CombinedOutput()
 	if err != nil {

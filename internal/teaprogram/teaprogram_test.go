@@ -125,7 +125,9 @@ func TestRun_ASecondSignalDoesNotKillTheProcess(t *testing.T) {
 		}
 		os.Exit(0)
 	}
-	child := exec.Command(os.Args[0], "-test.run=^"+t.Name()+"$")
+	// A test binary run directly has no time limit of its own. This one, shorter
+	// than the deadline of RequireEnds, ends a hung child before the test fails.
+	child := exec.Command(os.Args[0], "-test.run=^"+t.Name()+"$", "-test.timeout=10s")
 	child.Env = append(os.Environ(), secondSignalChild+"=1")
 	var output []byte
 	var err error
