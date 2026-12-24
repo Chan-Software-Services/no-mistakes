@@ -6,6 +6,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/kunchenguid/no-mistakes/internal/agent"
@@ -231,7 +232,13 @@ func TestTestStep_BusyEvidenceAgentIsNotCutByTheStallWindow(t *testing.T) {
 	}}
 	sctx, _ := stallingTestContext(t, ag, config.Commands{})
 
-	outcome, err := (&TestStep{}).Execute(sctx)
+	// The bubble's clock moves only while the step waits, so a busy machine
+	// cannot open a gap between two chunks as wide as the window.
+	var outcome *pipeline.StepOutcome
+	var err error
+	synctest.Test(t, func(*testing.T) {
+		outcome, err = (&TestStep{}).Execute(sctx)
+	})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -571,7 +571,7 @@ func TestReviewConversationTUIYoloLeavesTheQuestionOpen(t *testing.T) {
 		t.Fatal("review step never parked for an answer")
 	}
 
-	rendered := pressYoloInTheTUI(t, h, fw, branch, yoloStandAsideWindow)
+	rendered := pressYoloInTheTUI(t, h, fw, branch, yoloStandAsideWindow, nil)
 	if strings.Contains(rendered, "zero-sized grid") {
 		t.Fatalf("the TUI never rendered (zero-sized grid):\n%s", rendered)
 	}
@@ -793,7 +793,7 @@ func TestReviewConversationUnreadableQuestionHistoryNeedsAHuman(t *testing.T) {
 	if reason := tuiDriverUnavailable(); reason != "" {
 		t.Logf("the TUI half of this gate was not driven: %s", reason)
 	} else {
-		rendered := pressYoloInTheTUI(t, h, fw, branch, yoloStandAsideWindow)
+		rendered := pressYoloInTheTUI(t, h, fw, branch, yoloStandAsideWindow, nil)
 		if !strings.Contains(rendered, "end yolo") {
 			t.Fatalf("yolo mode never engaged in the TUI:\n%s", rendered)
 		}

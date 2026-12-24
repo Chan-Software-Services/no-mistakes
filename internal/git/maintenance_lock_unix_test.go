@@ -108,6 +108,6 @@ func TestRunLeavesNoMaintenanceLockAfterFetch(t *testing.T) {
 		}
 	}
 	if !detached {
-		t.Skip("git runs auto-maintenance in the foreground (before 2.47), so there is no detached child to race")
+		t.Skip("before 2.47 the maintenance that holds the lock never detaches, so there is no detached child to race")
 	}
 }
