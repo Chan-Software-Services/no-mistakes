@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/kunchenguid/no-mistakes/internal/agent"
@@ -109,42 +110,46 @@ func TestWatchAgentStall_ControlLifecycleEventsAreNotActivity(t *testing.T) {
 
 func TestWatchAgentStall_BusyInvocationIsNeverCut(t *testing.T) {
 	t.Parallel()
-	var forwarded int
-	ag := &hangingAgent{
-		name: "busy",
-		runFn: func(ctx context.Context, opts agent.RunOpts) (*agent.Result, error) {
-			// Keep emitting for several windows, alternating the two signals.
-			deadline := time.Now().Add(200 * time.Millisecond)
-			for i := 0; time.Now().Before(deadline); i++ {
-				select {
-				case <-ctx.Done():
-					return nil, context.Cause(ctx)
-				case <-time.After(5 * time.Millisecond):
+	// The bubble's clock moves only while the agent waits, so a busy machine
+	// cannot open a gap between two signals as wide as the window.
+	synctest.Test(t, func(t *testing.T) {
+		var forwarded int
+		ag := &hangingAgent{
+			name: "busy",
+			runFn: func(ctx context.Context, opts agent.RunOpts) (*agent.Result, error) {
+				// Keep emitting for several windows, alternating the two signals.
+				deadline := time.Now().Add(200 * time.Millisecond)
+				for i := 0; time.Now().Before(deadline); i++ {
+					select {
+					case <-ctx.Done():
+						return nil, context.Cause(ctx)
+					case <-time.After(5 * time.Millisecond):
+					}
+					if i%2 == 0 {
+						opts.OnChunk("x")
+					} else {
+						opts.OnLifecycle(agent.LifecycleEvent{Phase: agent.LifecyclePhaseActivity})
+					}
 				}
-				if i%2 == 0 {
-					opts.OnChunk("x")
-				} else {
-					opts.OnLifecycle(agent.LifecycleEvent{Phase: agent.LifecyclePhaseActivity})
-				}
-			}
-			return &agent.Result{Text: "done"}, nil
-		},
-	}
-	sctx := &StepContext{Ctx: context.Background(), Agent: ag, Config: &config.Config{}}
-	opts := agent.RunOpts{Prompt: "work", OnChunk: func(string) { forwarded++ }}
-	ctx, watch := WatchAgentStall(sctx.Ctx, 40*time.Millisecond, &opts)
-	defer watch.Stop()
+				return &agent.Result{Text: "done"}, nil
+			},
+		}
+		sctx := &StepContext{Ctx: context.Background(), Agent: ag, Config: &config.Config{}}
+		opts := agent.RunOpts{Prompt: "work", OnChunk: func(string) { forwarded++ }}
+		ctx, watch := WatchAgentStall(sctx.Ctx, 40*time.Millisecond, &opts)
+		defer watch.Stop()
 
-	result, err := sctx.RunAgentContext(ctx, opts)
-	if err != nil || result == nil || result.Text != "done" {
-		t.Fatalf("result=%+v err=%v, want the busy agent to finish normally", result, err)
-	}
-	if watch.Stalled() {
-		t.Fatal("a busy invocation was reported stalled")
-	}
-	if forwarded == 0 {
-		t.Fatal("the wrapped OnChunk stopped forwarding to the caller's callback")
-	}
+		result, err := sctx.RunAgentContext(ctx, opts)
+		if err != nil || result == nil || result.Text != "done" {
+			t.Fatalf("result=%+v err=%v, want the busy agent to finish normally", result, err)
+		}
+		if watch.Stalled() {
+			t.Fatal("a busy invocation was reported stalled")
+		}
+		if forwarded == 0 {
+			t.Fatal("the wrapped OnChunk stopped forwarding to the caller's callback")
+		}
+	})
 }
 
 func TestWatchAgentStall_NonPositiveWindowWatchesNothing(t *testing.T) {
