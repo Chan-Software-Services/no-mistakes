@@ -42,7 +42,10 @@ func TestRecoverOnStartup_AnAnswerToAGateStillBeingRestoredSaysSo(t *testing.T) 
 		t.Fatal(err)
 	}
 	mockClaude := writeMockClaude(t, t.TempDir())
-	if err := os.WriteFile(p.ConfigFile(), []byte("agent: claude\nagent_path_override:\n  claude: "+mockClaude+"\n"), 0o644); err != nil {
+	// The re-check's own timeout is set well past the test, so that on a slow
+	// machine the gate cannot give up on the forge and come back before the
+	// first answer is sent.
+	if err := os.WriteFile(p.ConfigFile(), []byte("agent: claude\ngate_reconcile_timeout: \"10m\"\nagent_path_override:\n  claude: "+mockClaude+"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	d, err := db.Open(p.DB())
