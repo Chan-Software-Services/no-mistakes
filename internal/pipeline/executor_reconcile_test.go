@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/kunchenguid/no-mistakes/internal/config"
+	"github.com/kunchenguid/no-mistakes/internal/db"
 	"github.com/kunchenguid/no-mistakes/internal/types"
 )
 
@@ -213,12 +214,15 @@ func TestExecutor_FatalReconcileErrorFailsRun(t *testing.T) {
 	}
 }
 
-func TestExecutor_ResumeFatalReconcileErrorFailsRun(t *testing.T) {
-	database, p, run, repo := setupTest(t)
+// parkRecoveredGate records run as a stopped daemon leaves one that is parked
+// at the gate of its step named gate, with each of later a pending step after
+// it, and returns the run as Resume reads it.
+func parkRecoveredGate(t *testing.T, database *db.DB, run *db.Run, gate types.StepName, later ...types.StepName) *db.Run {
+	t.Helper()
 	if err := database.UpdateRunStatus(run.ID, types.RunRunning); err != nil {
 		t.Fatal(err)
 	}
-	stepResult, err := database.InsertStepResult(run.ID, types.StepCI)
+	stepResult, err := database.InsertStepResult(run.ID, gate)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -235,20 +239,31 @@ func TestExecutor_ResumeFatalReconcileErrorFailsRun(t *testing.T) {
 	if err := database.UpdateStepStatusWithDuration(stepResult.ID, types.StepStatusAwaitingApproval, 10); err != nil {
 		t.Fatal(err)
 	}
+	for _, name := range later {
+		if _, err := database.InsertStepResult(run.ID, name); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if err := database.SetRunAwaitingAgent(run.ID); err != nil {
 		t.Fatal(err)
 	}
-	run, err = database.GetRun(run.ID)
+	recovered, err := database.GetRun(run.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
+	return recovered
+}
+
+func TestExecutor_ResumeFatalReconcileErrorFailsRun(t *testing.T) {
+	database, p, run, repo := setupTest(t)
+	run = parkRecoveredGate(t, database, run, types.StepCI)
 
 	step := &reconcilingApprovalStep{name: types.StepCI}
 	reconcileErr := error(fmt.Errorf("%w: head continuity lost", ErrFatalGateReconciliation))
 	step.err.Store(&reconcileErr)
 	exec := NewExecutor(database, p, nil, nil, []Step{step}, nil)
 
-	err = exec.Resume(context.Background(), run, repo, t.TempDir())
+	err := exec.Resume(context.Background(), run, repo, t.TempDir())
 	if !errors.Is(err, ErrFatalGateReconciliation) {
 		t.Fatalf("Resume() error = %v, want fatal reconciliation error", err)
 	}
@@ -265,6 +280,11 @@ func TestExecutor_ResumeFatalReconcileErrorFailsRun(t *testing.T) {
 	}
 	if len(steps) != 1 || steps[0].Status != types.StepStatusFailed {
 		t.Fatalf("recovered steps after fatal reconciliation = %+v", steps)
+	}
+	// The failed gate is not on its way back, so an answer to it is refused
+	// as one to any step that is not parked.
+	if err := exec.Respond(types.StepCI, types.ActionApprove, nil); err == nil || err.Error() != noGateRefusal {
+		t.Fatalf("answer to a gate the restore failed = %v, want %q", err, noGateRefusal)
 	}
 }
 

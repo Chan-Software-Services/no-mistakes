@@ -67,6 +67,7 @@ type Executor struct {
 	waiting                bool                  // true when blocked on approval
 	waitingStep            types.StepName        // which step is currently awaiting approval
 	waitingApprovalRefusal string                // non-empty: why Approve is rejected at the waiting gate
+	restoringStep          types.StepName        // non-empty: the step whose recovered gate Resume is re-checking before it waits
 
 	gateReconcileInterval time.Duration
 	gateReconcileTimeout  time.Duration
@@ -153,9 +154,17 @@ func (e *Executor) SetGateReconcileTimings(interval, timeout time.Duration) {
 	}
 }
 
+// ErrGateRestoring refuses a response to a parked gate that Resume has not
+// finished restoring after a daemon restart. The gate is listed as parked the
+// whole time, so the refusal says what is happening and that the response can
+// be sent again; it is never taken early, since the re-check Resume is making
+// may still complete or fail the gate.
+var ErrGateRestoring = errors.New("gate is still being restored after a daemon restart")
+
 // Respond sends a user approval action to the currently waiting step.
 // The step parameter must match the step currently awaiting approval.
-// Returns an error if no step is awaiting approval or if the step name doesn't match.
+// Returns an error if no step is awaiting approval or if the step name doesn't match,
+// and one wrapping ErrGateRestoring if the step's recovered gate is still being restored.
 func (e *Executor) Respond(step types.StepName, action types.ApprovalAction, findingIDs []string) error {
 	return e.RespondWithOverrides(step, action, findingIDs, nil, nil, "")
 }
@@ -193,7 +202,11 @@ func (e *Executor) RespondWithOverrides(step types.StepName, action types.Approv
 	}
 	e.mu.Lock()
 	if !e.waiting {
+		restoring := e.restoringStep
 		e.mu.Unlock()
+		if restoring != "" && step == restoring {
+			return fmt.Errorf("the %s %w; send the response again in a moment", step, ErrGateRestoring)
+		}
 		return fmt.Errorf("no step awaiting approval")
 	}
 	if step != e.waitingStep {
@@ -481,13 +494,27 @@ func (e *Executor) Resume(ctx context.Context, run *db.Run, repo *db.Repo, workD
 		LogFile:    func(string) {},
 		OnPRMerged: e.onPRMerged,
 	}
+	// The re-check below can wait on the forge for up to gateReconcileTimeout
+	// while the run is listed as parked, so Respond needs to know which gate is
+	// on its way back. Each way out of the re-check ends the restore: the gate
+	// starts waiting, or its step is completed or failed and is parked no more.
+	e.mu.Lock()
+	e.restoringStep = gate.step.Name()
+	e.mu.Unlock()
+	endRestore := func() {
+		e.mu.Lock()
+		e.restoringStep = ""
+		e.mu.Unlock()
+	}
 	if reconciled, reconcileErr := e.reconcileApprovalGate(ctx, gate.step, reconcileCtx, gate.findings); reconciled {
+		endRestore()
 		if dbErr := e.db.CompleteRunAwaitingAgent(run.ID, time.Since(parkStart).Milliseconds()); dbErr != nil {
 			return e.failRun(run, repo, fmt.Errorf("complete reconciled awaiting-agent state: %w", dbErr), ctx)
 		}
 		return completeReconciledGate()
 	} else if reconcileErr != nil && ctx.Err() == nil {
 		if errors.Is(reconcileErr, ErrFatalGateReconciliation) {
+			endRestore()
 			if dbErr := e.db.CompleteRunAwaitingAgent(run.ID, time.Since(parkStart).Milliseconds()); dbErr != nil {
 				return e.failRun(run, repo, fmt.Errorf("complete fatal reconciliation awaiting-agent state: %w", dbErr), ctx)
 			}
@@ -501,6 +528,7 @@ func (e *Executor) Resume(ctx context.Context, run *db.Run, repo *db.Repo, workD
 	}
 
 	e.mu.Lock()
+	e.restoringStep = ""
 	e.waiting = true
 	e.waitingStep = gate.step.Name()
 	e.waitingApprovalRefusal = approvalRefusal(gate.step.Name(), gate.findings)

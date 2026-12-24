@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -2089,6 +2090,14 @@ func (m *RunManager) HandleAnswerReviewQuestion(runID, questionID, answer, answe
 		// Not an error for the caller: the answer is recorded either way, and
 		// "no step awaiting approval" is the ordinary mid-turn case.
 		result.Note = fmt.Sprintf("recorded; the review gate was not released (%v)", err)
+		if errors.Is(err, pipeline.ErrGateRestoring) {
+			// That refusal asks for the response again, which is right for an
+			// operator's verdict and wrong here: the answer is on disk, and a
+			// second copy of it would close no question and release no gate.
+			// The restored gate finds the answer itself, at the re-check it
+			// makes every gate_reconcile_interval.
+			result.Note = "recorded; the review gate was not released: it is still being restored after a daemon restart, and checks for answered questions every gate_reconcile_interval once it is back"
+		}
 		return result, nil
 	}
 	result.Resumed = true
