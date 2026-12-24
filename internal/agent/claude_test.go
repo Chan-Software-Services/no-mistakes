@@ -710,7 +710,9 @@ func TestClaudeStdinHelper(t *testing.T) {
 			time.Sleep(time.Second)
 		}
 	case "spawn-grandchild":
-		child := exec.Command(os.Args[0], "-test.run=^TestClaudeStdinHelper$")
+		// The grandchild loops until it is killed; the time limit ends one
+		// that nothing killed.
+		child := exec.Command(os.Args[0], "-test.run=^TestClaudeStdinHelper$", "-test.timeout=1m")
 		child.Env = append(os.Environ(), "NM_CLAUDE_STDIN_HELPER=grandchild")
 		child.Stdout = os.Stdout
 		child.Stderr = os.Stderr

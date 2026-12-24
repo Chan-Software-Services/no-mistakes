@@ -35,7 +35,7 @@ func TestTheTestHomeIsRemovedWithAReadOnlyTreeInIt(t *testing.T) {
 	// below rather than the removal.
 	t.Cleanup(func() { _ = testhome.RemoveAll(base) })
 
-	cmd := exec.Command(binary, "-test.run=^TestTestHomeChildWritesAReadOnlyTree$", "-test.count=1", "-test.v")
+	cmd := exec.Command(binary, "-test.run=^TestTestHomeChildWritesAReadOnlyTree$", "-test.count=1", "-test.v", "-test.timeout=1m")
 	cmd.Env = append(os.Environ(), testhome.BaseEnv+"="+base, testHomeChildEnv+"=1")
 	out, err := cmd.CombinedOutput()
 	if err != nil {
@@ -109,7 +109,7 @@ func TestTestDirectoriesStayInsideTMPDIR(t *testing.T) {
 		t.Cleanup(func() { _ = testhome.RemoveAll(childTmp) })
 	}
 
-	cmd := exec.Command(binary, "-test.run=^TestTestDirectoriesChild$", "-test.count=1", "-test.v")
+	cmd := exec.Command(binary, "-test.run=^TestTestDirectoriesChild$", "-test.count=1", "-test.v", "-test.timeout=1m")
 	cmd.Env = append(os.Environ(), "TMPDIR="+childTmp, testhome.BaseEnv+"=", testTmpdirChildEnv+"="+childTmp)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
