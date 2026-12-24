@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"bytes"
 	"fmt"
 	"os"
 	"os/exec"
@@ -107,9 +108,11 @@ func TestGitSafeEnvIsObservedBySpawnedProcess(t *testing.T) {
 		CompactAdviserDisableEnvVar + "=0",
 		"NM_TEST_ENV_PROBE=1",
 	})
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
 	output, err := cmd.Output()
 	if err != nil {
-		t.Fatalf("run environment probe: %v", err)
+		t.Fatalf("run environment probe: %v\n%s", err, stderr.Bytes())
 	}
 	if got := string(output); !strings.HasPrefix(got, "/isolated/eval|1|1") {
 		t.Fatalf("spawned environment = %q, want isolated home, gate marker, and compact-adviser disable", got)

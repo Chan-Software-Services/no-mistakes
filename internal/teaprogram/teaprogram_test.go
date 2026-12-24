@@ -3,6 +3,7 @@
 package teaprogram_test
 
 import (
+	"bytes"
 	"errors"
 	"os"
 	"os/exec"
@@ -129,11 +130,13 @@ func TestRun_ASecondSignalDoesNotKillTheProcess(t *testing.T) {
 	// than the deadline of RequireEnds, ends a hung child before the test fails.
 	child := exec.Command(os.Args[0], "-test.run=^"+t.Name()+"$", "-test.timeout=10s")
 	child.Env = append(os.Environ(), secondSignalChild+"=1")
+	var stderr bytes.Buffer
+	child.Stderr = &stderr
 	var output []byte
 	var err error
 	teaprogramtest.RequireEnds(t, func() { output, err = child.Output() })
 	if err != nil {
-		t.Fatalf("child: %v", err)
+		t.Fatalf("child: %v\n%s", err, stderr.Bytes())
 	}
 	teaprogramtest.RequireRestored(t, output)
 }
