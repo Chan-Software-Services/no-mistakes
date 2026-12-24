@@ -203,9 +203,12 @@ func installWindowsCooperativeCommandTestHelper(t *testing.T) {
 	}
 	old := windowsCooperativeHelperCommandFunc
 	windowsCooperativeHelperCommandFunc = func(eventName, targetPath string, targetArgs []string) (string, []string, error) {
+		// The launcher waits as long as its target lives; the time limit ends
+		// one whose target nothing killed.
 		args := []string{
 			exe,
 			"-test.run=^TestWindowsCooperativeCommandLauncherHelper$",
+			"-test.timeout=1m",
 			"--",
 			windowsCooperativeCommandArg + eventName,
 			targetPath,
@@ -220,8 +223,10 @@ func windowsCommandCancellationHelper(ctx context.Context) *exec.Cmd {
 	// Configured Windows commands use this exact shell topology. Keeping cmd.exe
 	// as the job leader proves the control event reaches a real descendant and
 	// that an early shell exit cannot cut the descendant's cleanup window short.
+	// The helper waits to be interrupted or killed; the time limit ends one that
+	// nothing ended.
 	return exec.CommandContext(ctx, "cmd.exe", "/d", "/c",
-		`%NM_WINDOWS_HELPER_EXE% -test.run=TestWindowsCommandCancellationHelper`)
+		`%NM_WINDOWS_HELPER_EXE% -test.run=TestWindowsCommandCancellationHelper -test.timeout=1m`)
 }
 
 type windowsCommandCancellationTestRun struct {
