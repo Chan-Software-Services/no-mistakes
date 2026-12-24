@@ -71,9 +71,8 @@ def drain(seconds, until=None, quit_on_stdin_eof=False):
     return until is not None and until in buf
 
 def stop():
-    # SIGKILL, not SIGTERM: bubbletea's signal handler sends its quit to the
-    # event loop unguarded, so a SIGTERM that reaches a TUI already quitting
-    # can deadlock it, and the wait below then never returns.
+    # SIGKILL ends a TUI that q did not, whatever state it is stuck in, so the
+    # wait below returns.
     try:
         os.kill(pid, signal.SIGKILL)
     except ProcessLookupError:
