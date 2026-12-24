@@ -217,32 +217,6 @@ func waitForStepStatus(t *testing.T, database *db.DB, runID string, stepName typ
 	t.Fatalf("step %s did not reach status %q within timeout; last seen %v", stepName, expected, last)
 }
 
-// waitForParkedGate blocks until the executor has parked a gate and takes a
-// Respond. A round's findings and its round row are persisted before the
-// executor marks itself waiting, so a test that waits for either and responds
-// at once can be refused with "no step awaiting approval". The run's
-// awaiting_agent_since says the gate is parked: the executor clears it when a
-// wait ends, before the next round runs, and stamps it again only once it
-// takes a response. Call this after the wait that shows the round landed,
-// or the stamp read may be the previous park's.
-func waitForParkedGate(t *testing.T, database *db.DB, runID string) {
-	t.Helper()
-	deadline := time.Now().Add(30 * time.Second)
-	for {
-		run, err := database.GetRun(runID)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if run != nil && run.AwaitingAgentSince != nil {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("the gate never parked")
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
-}
-
 // startExecutor runs Execute in a goroutine and cancels it during cleanup so a
 // parked step closes its log file before t.TempDir removes the tree. Windows
 // refuses unlinkat on a still-open handle; leaving Execute running after a
