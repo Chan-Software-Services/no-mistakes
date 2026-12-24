@@ -49,9 +49,10 @@ type RunOpts struct {
 	// a failed resume. Instrumentation only; adapters ignore it.
 	SessionFallback bool
 	// Model is an optional per-invocation model in provider/model form (the
-	// fork's agent_model routing). The opencode adapter sends it in the
-	// message body in place of its profile's model, keeping the profile's
-	// effort; every other adapter fixes its model at launch and ignores it.
+	// fork's agent_model routing). The opencode adapter requests it in place
+	// of its profile's model, keeping the profile's effort (see
+	// opencodeAgent.requestedModel); every other adapter fixes its model at
+	// launch and ignores it.
 	Model string
 	// Purpose labels the pipeline duty this invocation serves (review,
 	// review-fix, test-evidence, ...). The review-role router uses review and
@@ -372,7 +373,8 @@ type Options struct {
 	// Profile is the harness-neutral model/effort selection (see
 	// internal/agentcfg). NewWithOptions maps it down to whatever mechanism the
 	// named harness actually uses - injected argv flags for most CLIs, the
-	// session-message body for opencode, acpx's own --model for ACP targets -
+	// session API for opencode (the message body on OpenCode 1, the session's
+	// model reference on OpenCode 2), acpx's own --model for ACP targets -
 	// and refuses a knob the harness cannot express. A zero Profile leaves every
 	// harness on its own defaults, which is what every configuration that
 	// predates the common layer resolves to.

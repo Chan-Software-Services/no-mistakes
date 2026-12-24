@@ -836,6 +836,7 @@ func TestExecutor_ReviewCarryForward_AnAnswerRoundSilenceKeepsAnUnrelatedFinding
 		t.Fatalf("the withdrawn finding survived its own retraction: %s", *steps[0].FindingsJSON)
 	}
 
+	waitForParkedGate(t, database, run.ID)
 	if err := exec.Respond(types.StepReview, types.ActionApprove, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -1386,6 +1387,7 @@ func TestExecutor_ReviewCarryForward_AnAnswerRoundCannotWithdrawTheOperatorsOwnF
 	}
 
 	// The same id still clears the ordinary way: the operator's own verdict.
+	waitForParkedGate(t, database, run.ID)
 	if err := exec.Respond(types.StepReview, types.ActionApprove, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -1493,6 +1495,7 @@ func TestExecutor_ReviewCarryForward_ARetractionIsRecordedOnlyOnTheRoundThatMade
 	// way in; the round then reports nothing of its own, taking the merge
 	// branch that rebuilds the set from itself. Its row must carry no
 	// retraction: it made none.
+	waitForParkedGate(t, database, run.ID)
 	if err := exec.Respond(types.StepReview, types.ActionAnswer, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -1505,6 +1508,7 @@ func TestExecutor_ReviewCarryForward_ARetractionIsRecordedOnlyOnTheRoundThatMade
 		t.Fatalf("a round that retracted nothing recorded %v; the record belongs to the round that made it: %s", got, *last.FindingsJSON)
 	}
 
+	waitForParkedGate(t, database, run.ID)
 	if err := exec.Respond(types.StepReview, types.ActionApprove, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -1561,6 +1565,7 @@ func TestExecutor_ReviewCarryForward_AnEmptyOutstandingSetRecordsNoRetraction(t 
 		t.Fatalf("a retraction the executor never applied was recorded as if it had been: %v (%s)", got, *steps[0].FindingsJSON)
 	}
 
+	waitForParkedGate(t, database, run.ID)
 	if err := exec.Respond(types.StepReview, types.ActionApprove, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -1654,6 +1659,7 @@ func TestExecutor_ReviewCarryForward_ARecoveredRoundInheritsNoRetractionRecord(t
 		t.Fatalf("a recovered round that retracted nothing inherited the record %v: %s", got, *last.FindingsJSON)
 	}
 
+	waitForParkedGate(t, database, recoveredRun.ID)
 	if err := exec.Respond(types.StepReview, types.ActionApprove, nil); err != nil {
 		t.Fatal(err)
 	}
