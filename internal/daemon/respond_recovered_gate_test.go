@@ -21,14 +21,14 @@ import (
 	"github.com/kunchenguid/no-mistakes/internal/types"
 )
 
-// TestRecoverOnStartup_AnAnswerToAGateStillBeingRestoredSaysSo is the operator's
-// first answer after a daemon restart. The run was parked at its CI gate when
-// the daemon stopped, and the restarted daemon asks the forge for the pull
-// request's state before it takes answers again. Until the forge replies the
-// run is listed as parked, so an answer sent then has to be told why it is
-// refused: "no step awaiting approval" contradicts the status the operator has
-// just read. The same answer, sent again once the gate is back, is taken.
-func TestRecoverOnStartup_AnAnswerToAGateStillBeingRestoredSaysSo(t *testing.T) {
+// TestRecoverOnStartup_AnAnswerDuringTheRecoveredGatesRecheckIsTaken is the
+// operator's first answer after a daemon restart. The run was parked at its CI
+// gate when the daemon stopped, and the restarted daemon asks the forge for the
+// pull request's state as soon as the gate is back. The run is listed as parked
+// while the forge has not replied, and an answer sent then is taken as it is
+// for a gate parked in the same process: it decides the gate once the re-check
+// returns without having completed it.
+func TestRecoverOnStartup_AnAnswerDuringTheRecoveredGatesRecheckIsTaken(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("the forge CLI stand-in that holds its reply is a POSIX shell script")
 	}
@@ -43,8 +43,7 @@ func TestRecoverOnStartup_AnAnswerToAGateStillBeingRestoredSaysSo(t *testing.T) 
 	}
 	mockClaude := writeMockClaude(t, t.TempDir())
 	// The re-check's own timeout is set well past the test, so that on a slow
-	// machine the gate cannot give up on the forge and come back before the
-	// first answer is sent.
+	// machine the gate cannot give up on the forge before the answer is sent.
 	if err := os.WriteFile(p.ConfigFile(), []byte("agent: claude\ngate_reconcile_timeout: \"10m\"\nagent_path_override:\n  claude: "+mockClaude+"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -53,7 +52,7 @@ func TestRecoverOnStartup_AnAnswerToAGateStillBeingRestoredSaysSo(t *testing.T) 
 		t.Fatal(err)
 	}
 	defer d.Close()
-	run := seedParkedCIRun(t, p, d, "answer-restoring-ci-gate")
+	run := seedParkedCIRun(t, p, d, "answer-recovered-ci-gate")
 
 	ghDir, ghLog, ghRelease := writeMockGHHoldingPRState(t, t.TempDir())
 	t.Setenv("PATH", ghDir+string(os.PathListSeparator)+os.Getenv("PATH"))
@@ -105,8 +104,6 @@ func TestRecoverOnStartup_AnAnswerToAGateStillBeingRestoredSaysSo(t *testing.T) 
 			Action: types.ActionSkip,
 		}, &response)
 	}
-	const restoring = "the ci gate is still being restored after a daemon restart; send the response again in a moment"
-
 	// What the operator reads before answering: the run parked at its CI gate.
 	client, err := ipc.Dial(p.Socket())
 	if err != nil {
@@ -120,35 +117,29 @@ func TestRecoverOnStartup_AnAnswerToAGateStillBeingRestoredSaysSo(t *testing.T) 
 	}
 	if shown.Run == nil || !shown.Run.AwaitingAgent || len(shown.Run.Steps) != 1 ||
 		shown.Run.Steps[0].StepName != types.StepCI || shown.Run.Steps[0].Status != types.StepStatusAwaitingApproval {
-		t.Fatalf("run during the restore = %+v, want it shown parked at its ci gate", shown.Run)
+		t.Fatalf("run during the re-check = %+v, want it shown parked at its ci gate", shown.Run)
 	}
 
-	err = respond()
-	if err == nil {
-		t.Fatal("an answer was taken while the gate's own re-check was still running")
+	if err := respond(); err != nil {
+		t.Fatalf("an answer to the parked gate was refused while its re-check was running: %v", err)
 	}
-	if !strings.Contains(err.Error(), restoring) {
-		t.Fatalf("answer to a gate still being restored was refused with %q, want %q", err, restoring)
+	// The gate takes one answer. The second is refused as a second answer to
+	// any gate is, while the first still waits for the re-check to return.
+	if err := respond(); err == nil || !strings.Contains(err.Error(), "no step awaiting approval") {
+		t.Fatalf("a second answer during the re-check = %v, want it refused as no step awaiting approval", err)
 	}
-
-	if err := os.WriteFile(ghRelease, nil, 0o644); err != nil {
+	held, err := d.GetRun(run.ID)
+	if err != nil {
 		t.Fatal(err)
 	}
-	// The operator does as the refusal says. Nothing but that refusal may
-	// stand between the release and the answer being taken.
-	answerDeadline := time.Now().Add(30 * time.Second)
-	for {
-		err := respond()
-		if err == nil {
-			break
-		}
-		if !strings.Contains(err.Error(), restoring) {
-			t.Fatalf("answer sent again was refused with %q", err)
-		}
-		if time.Now().After(answerDeadline) {
-			t.Fatalf("the restored gate never took the answer: %v", err)
-		}
-		time.Sleep(20 * time.Millisecond)
+	if held.Status != types.RunRunning {
+		t.Fatalf("run status while the re-check is held = %s, want running: the answer acts once the re-check returns", held.Status)
+	}
+
+	// The forge answers that the pull request is still open, which leaves the
+	// gate standing, so the answer already taken is what decides it.
+	if err := os.WriteFile(ghRelease, nil, 0o644); err != nil {
+		t.Fatal(err)
 	}
 
 	completed := waitForRunTerminalState(t, d, run.ID)
@@ -164,36 +155,58 @@ func TestRecoverOnStartup_AnAnswerToAGateStillBeingRestoredSaysSo(t *testing.T) 
 	}
 }
 
-// heldReviewGateStep is a review step whose recovered gate is held inside the
-// re-check Resume makes before it takes answers, until release is closed.
+// heldReviewGateStep is a review step whose recovered gate is held inside its
+// first look for answered questions until release is closed. It then reports
+// what the real review step reports once nothing is open: resume the reviewer
+// with the answers.
 type heldReviewGateStep struct {
 	started chan struct{}
 	release chan struct{}
 	once    sync.Once
+
+	mu         sync.Mutex
+	executions int
 }
 
 func (s *heldReviewGateStep) Name() types.StepName { return types.StepReview }
 
-func (s *heldReviewGateStep) Execute(*pipeline.StepContext) (*pipeline.StepOutcome, error) {
-	return nil, errors.New("a recovered gate that is only restored must not run its step")
+func (s *heldReviewGateStep) Execute(sctx *pipeline.StepContext) (*pipeline.StepOutcome, error) {
+	s.mu.Lock()
+	s.executions++
+	s.mu.Unlock()
+	if sctx.Fixing {
+		return nil, errors.New("an answer is not a fix round; Fixing must stay false")
+	}
+	if !sctx.FinalizingAnswers {
+		return nil, errors.New("the answered gate did not reach the step as a finalize turn")
+	}
+	return &pipeline.StepOutcome{}, nil
 }
 
-func (s *heldReviewGateStep) ReconcileApprovalGate(sctx *pipeline.StepContext) (bool, error) {
+func (s *heldReviewGateStep) ResumeApprovalGate(sctx *pipeline.StepContext, _ string) (types.ApprovalAction, bool, error) {
 	s.once.Do(func() { close(s.started) })
 	select {
 	case <-s.release:
-		return false, nil
+		return types.ActionAnswer, true, nil
 	case <-sctx.Ctx.Done():
-		return false, sctx.Ctx.Err()
+		return "", false, sctx.Ctx.Err()
 	}
 }
 
-// TestAnswerReviewQuestionToAGateStillBeingRestoredIsRecordedAndSaysSo answers
-// the last open review question while the run's recovered review gate is still
-// being restored. The answer is on disk whatever the gate does, so the note
-// must not ask for it again, which the refusal an operator's own response gets
-// there does; it says why the reviewer was not resumed now.
-func TestAnswerReviewQuestionToAGateStillBeingRestoredIsRecordedAndSaysSo(t *testing.T) {
+func (s *heldReviewGateStep) executionCount() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.executions
+}
+
+// TestAnswerReviewQuestionDuringARecoveredGatesRecheckResumesTheReviewerOnce
+// answers the last open review question while the run's recovered review gate
+// is making its first look for answered questions after a daemon restart. The
+// gate takes answers by then, so the answer releases it as it does a gate
+// parked in the same process. The look that was under way then finds the
+// question answered too, and must not release the gate a second time: the
+// reviewer is resumed with the answers once.
+func TestAnswerReviewQuestionDuringARecoveredGatesRecheckResumesTheReviewerOnce(t *testing.T) {
 	p := paths.WithRoot(t.TempDir())
 	if err := p.EnsureDirs(); err != nil {
 		t.Fatal(err)
@@ -221,7 +234,7 @@ func TestAnswerReviewQuestionToAGateStillBeingRestoredIsRecordedAndSaysSo(t *tes
 	if err := database.StartStep(stepResult.ID); err != nil {
 		t.Fatal(err)
 	}
-	findings := `{"findings":[{"id":"question-q1","severity":"warning","description":"keep the legacy route?","action":"ask-user"}],"summary":"one question"}`
+	findings := `{"findings":[{"id":"question-q1","severity":"warning","description":"keep the legacy route?","action":"ask-user","category":"review-question"}],"summary":"one question"}`
 	if err := database.SetStepFindings(stepResult.ID, findings); err != nil {
 		t.Fatal(err)
 	}
@@ -251,9 +264,14 @@ func TestAnswerReviewQuestionToAGateStillBeingRestoredIsRecordedAndSaysSo(t *tes
 	appendAgentQuestionLine(t, dir, `{"id":"q1","kind":"question","question":"keep the legacy route?","options":["keep","remove"],"weight":"major"}`)
 
 	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
 	done := make(chan error, 1)
 	go func() { done <- exec.Resume(ctx, run, repo, t.TempDir()) }()
+	finished := false
 	t.Cleanup(func() {
+		if finished {
+			return
+		}
 		cancel()
 		select {
 		case <-done:
@@ -264,17 +282,17 @@ func TestAnswerReviewQuestionToAGateStillBeingRestoredIsRecordedAndSaysSo(t *tes
 	select {
 	case <-step.started:
 	case <-time.After(5 * time.Second):
-		t.Fatal("the recovered gate's re-check did not start")
+		t.Fatal("the recovered gate's first look for answers did not start")
 	}
 
 	result, err := m.HandleAnswerReviewQuestion(run.ID, "q1", "keep", "captain")
 	if err != nil {
-		t.Fatalf("answer during the restore: %v", err)
+		t.Fatalf("answer during the recovered gate's first look: %v", err)
 	}
-	if result == nil || !result.OK || result.Open != 0 || result.Resumed {
-		t.Fatalf("result = %+v, want a recorded answer with nothing open and no reviewer resumed", result)
+	if result == nil || !result.OK || result.Open != 0 || !result.Resumed {
+		t.Fatalf("result = %+v, want a recorded answer with nothing open and the reviewer resumed", result)
 	}
-	const want = "recorded; the review gate was not released: it is still being restored after a daemon restart, and checks for answered questions every gate_reconcile_interval once it is back"
+	const want = "recorded; every question is answered and the reviewer was resumed"
 	if result.Note != want {
 		t.Fatalf("note = %q, want %q", result.Note, want)
 	}
@@ -284,5 +302,36 @@ func TestAnswerReviewQuestionToAGateStillBeingRestoredIsRecordedAndSaysSo(t *tes
 	}
 	if len(conv.Open()) != 0 || len(conv.Answered()) != 1 {
 		t.Fatalf("conversation after the answer = %d open, %d answered, want the one question answered", len(conv.Open()), len(conv.Answered()))
+	}
+	if n := step.executionCount(); n != 0 {
+		t.Fatalf("the review step ran %d times while the gate's look for answers was held, want 0", n)
+	}
+
+	close(step.release)
+	select {
+	case err := <-done:
+		finished = true
+		if err != nil {
+			t.Fatalf("resume after the answer: %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the answered gate never let the run go on")
+	}
+	if n := step.executionCount(); n != 1 {
+		t.Fatalf("the review step ran %d times after one answer, want 1: the answer and the gate's own look must release it once between them", n)
+	}
+	rounds, err := database.GetRoundsByStep(stepResult.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rounds) != 2 || rounds[1].Trigger != "answer" {
+		t.Fatalf("review rounds = %+v, want the parked round and one answer round", rounds)
+	}
+	got, err := database.GetRun(run.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Status != types.RunCompleted {
+		t.Fatalf("run status = %s, want %s", got.Status, types.RunCompleted)
 	}
 }

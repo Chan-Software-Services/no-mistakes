@@ -214,10 +214,21 @@ func TestExecutor_FatalReconcileErrorFailsRun(t *testing.T) {
 	}
 }
 
+// recoveredGateFindings is what parkRecoveredGate parks its gate on: one
+// finding that waits for the operator and forbids no answer.
+const recoveredGateFindings = `{"findings":[{"id":"ci-1","severity":"warning","description":"waiting","action":"ask-user"}],"summary":"waiting"}`
+
 // parkRecoveredGate records run as a stopped daemon leaves one that is parked
 // at the gate of its step named gate, with each of later a pending step after
 // it, and returns the run as Resume reads it.
 func parkRecoveredGate(t *testing.T, database *db.DB, run *db.Run, gate types.StepName, later ...types.StepName) *db.Run {
+	t.Helper()
+	return parkRecoveredGateWithFindings(t, database, run, gate, recoveredGateFindings, later...)
+}
+
+// parkRecoveredGateWithFindings is parkRecoveredGate for a gate parked on
+// findings of the caller's own.
+func parkRecoveredGateWithFindings(t *testing.T, database *db.DB, run *db.Run, gate types.StepName, findings string, later ...types.StepName) *db.Run {
 	t.Helper()
 	if err := database.UpdateRunStatus(run.ID, types.RunRunning); err != nil {
 		t.Fatal(err)
@@ -229,7 +240,6 @@ func parkRecoveredGate(t *testing.T, database *db.DB, run *db.Run, gate types.St
 	if err := database.StartStep(stepResult.ID); err != nil {
 		t.Fatal(err)
 	}
-	findings := `{"findings":[{"id":"ci-1","severity":"warning","description":"waiting","action":"ask-user"}],"summary":"waiting"}`
 	if err := database.SetStepFindings(stepResult.ID, findings); err != nil {
 		t.Fatal(err)
 	}
@@ -281,10 +291,10 @@ func TestExecutor_ResumeFatalReconcileErrorFailsRun(t *testing.T) {
 	if len(steps) != 1 || steps[0].Status != types.StepStatusFailed {
 		t.Fatalf("recovered steps after fatal reconciliation = %+v", steps)
 	}
-	// The failed gate is not on its way back, so an answer to it is refused
-	// as one to any step that is not parked.
+	// The failed gate is parked no more, so an answer to it is refused as one
+	// to any step that is not parked.
 	if err := exec.Respond(types.StepCI, types.ActionApprove, nil); err == nil || err.Error() != noGateRefusal {
-		t.Fatalf("answer to a gate the restore failed = %v, want %q", err, noGateRefusal)
+		t.Fatalf("answer to a gate its re-check failed = %v, want %q", err, noGateRefusal)
 	}
 }
 
