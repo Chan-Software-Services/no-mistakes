@@ -611,43 +611,7 @@ func TestRecoverOnStartup_ReconcilesHistoricalCIGateFromCurrentPRState(t *testin
 				t.Fatal(err)
 			}
 			defer d.Close()
-			repo, headSHA := setupTestGitRepo(t, p, d, "reconcile-parked-ci-"+strings.ToLower(state))
-			run, err := d.InsertRun(repo.ID, "feature", headSHA, headSHA)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := d.UpdateRunStatus(run.ID, types.RunRunning); err != nil {
-				t.Fatal(err)
-			}
-			if err := d.UpdateRunPRURL(run.ID, "https://github.com/test/repo/pull/42"); err != nil {
-				t.Fatal(err)
-			}
-			prURL := "https://github.com/test/repo/pull/42"
-			run.PRURL = &prURL
-			worktree := p.WorktreeDir(repo.ID, run.ID)
-			if err := gitpkg.WorktreeAdd(context.Background(), p.RepoDir(repo.ID), worktree, headSHA); err != nil {
-				t.Fatal(err)
-			}
-			step, err := d.InsertStepResult(run.ID, types.StepCI)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := d.StartStep(step.ID); err != nil {
-				t.Fatal(err)
-			}
-			findings := `{"findings":[{"id":"ci-1","severity":"warning","description":"PR was still open when CI monitoring timed out","action":"ask-user"}],"summary":"CI monitoring timed out before PR was merged or closed"}`
-			if err := d.SetStepFindings(step.ID, findings); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := d.InsertStepRound(step.ID, 1, "initial", &findings, nil, 1); err != nil {
-				t.Fatal(err)
-			}
-			if err := d.UpdateStepStatusWithDuration(step.ID, types.StepStatusAwaitingApproval, 1); err != nil {
-				t.Fatal(err)
-			}
-			if err := d.SetRunAwaitingAgent(run.ID); err != nil {
-				t.Fatal(err)
-			}
+			run := seedParkedCIRun(t, p, d, "reconcile-parked-ci-"+strings.ToLower(state))
 
 			ghDir, ghLog := writeMockGHState(t, t.TempDir(), state)
 			t.Setenv("PATH", ghDir+string(os.PathListSeparator)+os.Getenv("PATH"))

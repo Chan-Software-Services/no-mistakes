@@ -3,8 +3,10 @@
 // Reasoning effort and model selection vary across the supported harnesses:
 // codex takes `-m` plus a TOML config override, copilot and claude take
 // `--effort`, pi calls the same idea `--thinking`, opencode has no launch flag
-// and carries both in the session-message body, ACP targets are driven through
-// acpx rather than the vendor CLI, and some harnesses expose neither knob.
+// and carries both through its session API (OpenCode 1 in each session message,
+// OpenCode 2 in the model reference of the session it creates), ACP targets are
+// driven through acpx rather than the vendor CLI, and some harnesses expose
+// neither knob.
 // Before this package the only pipeline configuration lever was
 // agent_args_override, so an operator had to know each harness's own flag, and
 // the eval path carried a second, divergent copy of the model rule.
@@ -129,7 +131,8 @@ const (
 	// MechanismRequest means the adapter carries the value in its own
 	// protocol rather than in argv, because the launch command cannot express
 	// it (opencode runs as `opencode serve`, which rejects model flags; the
-	// knob belongs to the session message body).
+	// knob belongs to its session API: the session message on OpenCode 1, the
+	// created session's model reference on OpenCode 2).
 	MechanismRequest Mechanism = "request"
 )
 
@@ -206,9 +209,10 @@ func codexConfigPinned(key string, flags ...string) func([]string) bool {
 
 func unsupported() knob { return knob{mechanism: MechanismUnsupported} }
 
-// requireProviderModel enforces opencode's provider/model spelling, which the
-// session-message body requires as two separate fields. Catching it at
-// validation time is what keeps a bare "gpt-5" from being silently dropped.
+// requireProviderModel enforces opencode's provider/model spelling, which its
+// session API takes as two separate fields on both OpenCode versions. Catching
+// it at validation time is what keeps a bare "gpt-5" from being silently
+// dropped.
 func requireProviderModel(value string) error {
 	if _, _, ok := SplitProviderModel(value); !ok {
 		return fmt.Errorf("model %q must use opencode's provider/model form (for example openai/gpt-5)", value)
@@ -217,7 +221,7 @@ func requireProviderModel(value string) error {
 }
 
 // SplitProviderModel splits a provider/model spelling into the providerID and
-// modelID. Opencode's session-message body requires that form, and eval replay
+// modelID. Opencode's session API requires that form, and eval replay
 // uses the same split to compare a qualified candidate against adapters that
 // report model and provider as separate fields.
 func SplitProviderModel(model string) (provider, id string, ok bool) {
@@ -275,7 +279,8 @@ var harnesses = map[types.AgentName]harness{
 	types.AgentOpenCode: {
 		// `opencode serve` rejects model and variant flags outright, so raw
 		// args can never reach either knob and there is nothing to defer to.
-		// Both ride the session-message body instead.
+		// Both ride its session API instead: the session message on OpenCode
+		// 1, the created session's model reference on OpenCode 2.
 		model:  knob{mechanism: MechanismRequest, validate: requireProviderModel},
 		effort: knob{mechanism: MechanismRequest},
 	},

@@ -128,10 +128,27 @@ func TestStatsRendersPopulatedFidelityMetrics(t *testing.T) {
 		t.Fatalf("stats --run: %v\n%s", err, out)
 	}
 	// Per-round delta (1500) is shown distinctly from the raw cumulative (2500),
-	// the tool histogram and the workload render, and the model-time split appears.
-	for _, want := range []string{"Δ IN (round)", "1500", "2500", "7 0/2/3/1/1/0", "12/1060", "MODEL"} {
+	// and the tool histogram and the workload render.
+	for _, want := range []string{"Δ IN (round)", "1500", "2500", "7 0/2/3/1/1/0", "12/1060"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("stats --run missing %q in:\n%s", want, out)
+		}
+	}
+	// The served model and the model's share of the duration are two columns
+	// under two titles, so a reader, or a script, can name either one. The
+	// model's time is the 10s duration less the 2s spent waiting on
+	// subprocesses.
+	invocations := statsTableRows(t, out, "DURATION")
+	if len(invocations) != 1 {
+		t.Fatalf("stats --run lists %d invocations, want 1:\n%s", len(invocations), out)
+	}
+	for column, want := range map[string]string{"MODEL": "gpt-5.6-sol", "MODEL TIME": "8s", "DURATION": "10s", "SUBPROC": "2s"} {
+		got, ok := invocations[0][column]
+		if !ok {
+			t.Fatalf("stats --run has no column %q (row %v)", column, invocations[0])
+		}
+		if got != want {
+			t.Errorf("stats --run column %q = %q, want %q", column, got, want)
 		}
 	}
 }
@@ -203,7 +220,9 @@ func TestStatsDistinguishesUnreportedTokensFromReportedZero(t *testing.T) {
 // statsTableRows parses one rendered table keyed by column title. The table is
 // the one whose header carries headerCell; the tabwriter pads every cell by at
 // least two spaces, so a run of two or more spaces separates cells while the
-// single spaces inside a title like "IN (raw)" survive.
+// single spaces inside a title like "IN (raw)" survive. A title used twice in
+// one table fails the test: a row keyed by title could hold only one of the two
+// cells, and a reader of the table could not name either.
 func statsTableRows(t *testing.T, out, headerCell string) []map[string]string {
 	t.Helper()
 	gap := regexp.MustCompile(`\s{2,}`)
@@ -219,6 +238,13 @@ func statsTableRows(t *testing.T, out, headerCell string) []map[string]string {
 		t.Fatalf("no table with column %q in:\n%s", headerCell, out)
 	}
 	titles := gap.Split(strings.TrimSpace(lines[header]), -1)
+	seen := make(map[string]bool, len(titles))
+	for _, title := range titles {
+		if seen[title] {
+			t.Fatalf("column title %q is used twice in %q", title, strings.TrimSpace(lines[header]))
+		}
+		seen[title] = true
+	}
 	var rows []map[string]string
 	for _, line := range lines[header+1:] {
 		if strings.TrimSpace(line) == "" {

@@ -472,31 +472,30 @@ func TestExecutor_ReviewCarryForward_PendingSelectionsSurviveLaterRounds(t *test
 	done, _ := startExecutor(t, exec, run, repo, workDir)
 
 	waitForStepStatus(t, database, run.ID, types.StepReview, types.StepStatusAwaitingApproval)
-	waitForRounds := func(want int) {
+	steps, err := database.GetStepsByRun(run.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The round's row first and the step's status after it. A fix sets the step
+	// to fixing before its round is stored, so a fix_review read once the row
+	// is there is that round's park and never the one before it; read the
+	// other way round, an old fix_review followed by the new row passes for a
+	// park that has not happened yet, and the next Respond is refused.
+	waitForFixRoundParked := func(want int) {
 		t.Helper()
-		deadline := time.Now().Add(10 * time.Second)
-		for time.Now().Before(deadline) {
-			steps, err := database.GetStepsByRun(run.ID)
-			if err == nil && len(steps) > 0 {
-				rounds, roundsErr := database.GetRoundsByStep(steps[0].ID)
-				if roundsErr == nil && len(rounds) >= want && steps[0].Status == types.StepStatusFixReview {
-					return
-				}
-			}
-			time.Sleep(25 * time.Millisecond)
-		}
-		t.Fatalf("review did not reach round %d", want)
+		waitForRounds(t, database, steps[0].ID, want)
+		waitForStepStatus(t, database, run.ID, types.StepReview, types.StepStatusFixReview)
 	}
 	if err := exec.Respond(types.StepReview, types.ActionFix, []string{"review-1"}); err != nil {
 		t.Fatal(err)
 	}
-	waitForRounds(2)
+	waitForFixRoundParked(2)
 	if err := exec.Respond(types.StepReview, types.ActionFix, []string{"review-2"}); err != nil {
 		t.Fatal(err)
 	}
-	waitForRounds(3)
+	waitForFixRoundParked(3)
 
-	steps, err := database.GetStepsByRun(run.ID)
+	steps, err = database.GetStepsByRun(run.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -836,7 +835,7 @@ func TestExecutor_ReviewCarryForward_AnAnswerRoundSilenceKeepsAnUnrelatedFinding
 		t.Fatalf("the withdrawn finding survived its own retraction: %s", *steps[0].FindingsJSON)
 	}
 
-	waitForParkedGate(t, database, run.ID)
+	waitForStepStatus(t, database, run.ID, types.StepReview, types.StepStatusAwaitingApproval)
 	if err := exec.Respond(types.StepReview, types.ActionApprove, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -1387,7 +1386,7 @@ func TestExecutor_ReviewCarryForward_AnAnswerRoundCannotWithdrawTheOperatorsOwnF
 	}
 
 	// The same id still clears the ordinary way: the operator's own verdict.
-	waitForParkedGate(t, database, run.ID)
+	waitForStepStatus(t, database, run.ID, types.StepReview, types.StepStatusFixReview)
 	if err := exec.Respond(types.StepReview, types.ActionApprove, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -1495,7 +1494,7 @@ func TestExecutor_ReviewCarryForward_ARetractionIsRecordedOnlyOnTheRoundThatMade
 	// way in; the round then reports nothing of its own, taking the merge
 	// branch that rebuilds the set from itself. Its row must carry no
 	// retraction: it made none.
-	waitForParkedGate(t, database, run.ID)
+	waitForStepStatus(t, database, run.ID, types.StepReview, types.StepStatusAwaitingApproval)
 	if err := exec.Respond(types.StepReview, types.ActionAnswer, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -1508,7 +1507,7 @@ func TestExecutor_ReviewCarryForward_ARetractionIsRecordedOnlyOnTheRoundThatMade
 		t.Fatalf("a round that retracted nothing recorded %v; the record belongs to the round that made it: %s", got, *last.FindingsJSON)
 	}
 
-	waitForParkedGate(t, database, run.ID)
+	waitForStepStatus(t, database, run.ID, types.StepReview, types.StepStatusAwaitingApproval)
 	if err := exec.Respond(types.StepReview, types.ActionApprove, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -1565,7 +1564,7 @@ func TestExecutor_ReviewCarryForward_AnEmptyOutstandingSetRecordsNoRetraction(t 
 		t.Fatalf("a retraction the executor never applied was recorded as if it had been: %v (%s)", got, *steps[0].FindingsJSON)
 	}
 
-	waitForParkedGate(t, database, run.ID)
+	waitForStepStatus(t, database, run.ID, types.StepReview, types.StepStatusAwaitingApproval)
 	if err := exec.Respond(types.StepReview, types.ActionApprove, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -1659,7 +1658,7 @@ func TestExecutor_ReviewCarryForward_ARecoveredRoundInheritsNoRetractionRecord(t
 		t.Fatalf("a recovered round that retracted nothing inherited the record %v: %s", got, *last.FindingsJSON)
 	}
 
-	waitForParkedGate(t, database, recoveredRun.ID)
+	waitForStepStatus(t, database, recoveredRun.ID, types.StepReview, types.StepStatusAwaitingApproval)
 	if err := exec.Respond(types.StepReview, types.ActionApprove, nil); err != nil {
 		t.Fatal(err)
 	}

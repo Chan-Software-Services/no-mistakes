@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/kunchenguid/no-mistakes/internal/db"
+	gitpkg "github.com/kunchenguid/no-mistakes/internal/git"
 	"github.com/kunchenguid/no-mistakes/internal/ipc"
 	"github.com/kunchenguid/no-mistakes/internal/logstore"
 	"github.com/kunchenguid/no-mistakes/internal/paths"
@@ -417,6 +418,82 @@ exit 1
 		t.Fatal(err)
 	}
 	return dir, logPath
+}
+
+// seedParkedCIRun records a run as a stopped daemon leaves one that is parked
+// at its CI gate: running, awaiting an answer, with pull request 42 open and
+// its worktree at the run's head. Startup recovery resumes it.
+func seedParkedCIRun(t *testing.T, p *paths.Paths, d *db.DB, repoID string) *db.Run {
+	t.Helper()
+	repo, headSHA := setupTestGitRepo(t, p, d, repoID)
+	run, err := d.InsertRun(repo.ID, "feature", headSHA, headSHA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := d.UpdateRunStatus(run.ID, types.RunRunning); err != nil {
+		t.Fatal(err)
+	}
+	prURL := "https://github.com/test/repo/pull/42"
+	if err := d.UpdateRunPRURL(run.ID, prURL); err != nil {
+		t.Fatal(err)
+	}
+	run.PRURL = &prURL
+	worktree := p.WorktreeDir(repo.ID, run.ID)
+	if err := gitpkg.WorktreeAdd(context.Background(), p.RepoDir(repo.ID), worktree, headSHA); err != nil {
+		t.Fatal(err)
+	}
+	step, err := d.InsertStepResult(run.ID, types.StepCI)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := d.StartStep(step.ID); err != nil {
+		t.Fatal(err)
+	}
+	findings := `{"findings":[{"id":"ci-1","severity":"warning","description":"PR was still open when CI monitoring timed out","action":"ask-user"}],"summary":"CI monitoring timed out before PR was merged or closed"}`
+	if err := d.SetStepFindings(step.ID, findings); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.InsertStepRound(step.ID, 1, "initial", &findings, nil, 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.UpdateStepStatusWithDuration(step.ID, types.StepStatusAwaitingApproval, 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.SetRunAwaitingAgent(run.ID); err != nil {
+		t.Fatal(err)
+	}
+	return run
+}
+
+// writeMockGHHoldingPRState writes into dir, for the caller to put on PATH, a gh
+// that authenticates and, asked for pull request 42's state, waits for the
+// returned release file before it answers "OPEN". It logs each call's
+// arguments to the returned log before it waits, so a test can tell that the
+// lookup is in flight. After about two minutes it stops waiting and answers
+// anyway, so a test that fails before it releases leaves no gh behind.
+func writeMockGHHoldingPRState(t *testing.T, dir string) (ghDir, logPath, releasePath string) {
+	t.Helper()
+	logPath = filepath.Join(dir, "gh.log")
+	releasePath = filepath.Join(dir, "release")
+	script := `#!/bin/sh
+printf '%s\n' "$*" >>` + shellQuoteForTest(logPath) + `
+case "$*" in
+  "auth status"*) exit 0 ;;
+  "pr view 42 "*)
+    tries=0
+    while [ ! -e ` + shellQuoteForTest(releasePath) + ` ] && [ "$tries" -lt 2400 ]; do
+      sleep 0.05
+      tries=$((tries + 1))
+    done
+    printf 'OPEN\n'
+    exit 0 ;;
+esac
+exit 1
+`
+	if err := os.WriteFile(filepath.Join(dir, "gh"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return dir, logPath, releasePath
 }
 
 // writeMockGHNoPR puts a gh on PATH that authenticates and reports that the

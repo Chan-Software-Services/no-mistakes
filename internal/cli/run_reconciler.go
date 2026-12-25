@@ -79,45 +79,54 @@ func (s *ipcRunStateSource) callWithSlowReplyRetry(ctx context.Context, method s
 }
 
 func (s *ipcRunStateSource) call(ctx context.Context, method string, params, result interface{}) error {
+	timeout, err := boundByDeadline(ctx, getRunCallTimeout())
+	if err != nil {
+		return err
+	}
 	client, err := ipc.Dial(s.socketPath)
 	if err != nil {
 		return err
 	}
 	defer client.Close()
-
-	timeout := getRunCallTimeout()
-	if deadline, ok := ctx.Deadline(); ok {
-		remaining := time.Until(deadline)
-		if remaining <= 0 {
-			return ctx.Err()
-		}
-		if remaining < timeout {
-			timeout = remaining
-		}
-	}
 	return client.CallWithContext(ctx, method, params, result, timeout)
+}
+
+// boundByDeadline shortens timeout to what is left before ctx's deadline.
+// Once the deadline has passed it returns ctx's error and the caller sends
+// nothing. A context ends when its timer fires, a moment after its deadline,
+// so ctx.Err() can still be nil then: returning it unwaited would hand the
+// caller a nil error for a call that was never made, which reads as an empty
+// answer from the daemon.
+func boundByDeadline(ctx context.Context, timeout time.Duration) (time.Duration, error) {
+	deadline, ok := ctx.Deadline()
+	if !ok {
+		return timeout, nil
+	}
+	remaining := time.Until(deadline)
+	if remaining <= 0 {
+		<-ctx.Done()
+		return 0, ctx.Err()
+	}
+	if remaining < timeout {
+		timeout = remaining
+	}
+	return timeout, nil
 }
 
 func (s *ipcRunStateSource) probeHealth(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	timeout, err := boundByDeadline(ctx, ipc.DefaultDialTimeout)
+	if err != nil {
+		return err
+	}
 	client, err := ipc.Dial(s.socketPath)
 	if err != nil {
 		return err
 	}
 	defer client.Close()
 
-	timeout := ipc.DefaultDialTimeout
-	if deadline, ok := ctx.Deadline(); ok {
-		remaining := time.Until(deadline)
-		if remaining <= 0 {
-			return ctx.Err()
-		}
-		if remaining < timeout {
-			timeout = remaining
-		}
-	}
 	var result ipc.HealthResult
 	if err := client.CallWithContext(ctx, ipc.MethodHealth, &ipc.HealthParams{}, &result, timeout); err != nil {
 		return err

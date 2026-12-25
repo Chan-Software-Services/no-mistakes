@@ -144,6 +144,61 @@ func TestDriveRun_SlowGetRunWithFailedHealthIsDead(t *testing.T) {
 	}
 }
 
+// passedDeadlineContext reports a deadline that has already passed while the
+// context it wraps has not ended yet. A context ends when its timer fires, a
+// moment after its deadline, and on a busy machine a caller can look in
+// between.
+type passedDeadlineContext struct {
+	context.Context
+}
+
+func (c passedDeadlineContext) Deadline() (time.Time, bool) {
+	return time.Now().Add(-time.Millisecond), true
+}
+
+func TestRunStateSource_ADeadlineThatPassedBeforeItsContextEndedIsNotAnAnswer(t *testing.T) {
+	var getRunCalls, healthCalls atomic.Int32
+	socketPath := filepath.Join(makeSocketSafeTempDir(t), "passed-deadline.sock")
+	srv := ipc.NewServer()
+	srv.Handle(ipc.MethodHealth, func(context.Context, json.RawMessage) (interface{}, error) {
+		healthCalls.Add(1)
+		return &ipc.HealthResult{Status: "ok"}, nil
+	})
+	srv.Handle(ipc.MethodGetRun, func(context.Context, json.RawMessage) (interface{}, error) {
+		getRunCalls.Add(1)
+		return &ipc.GetRunResult{Run: &ipc.RunInfo{ID: "run-1", Status: types.RunRunning}}, nil
+	})
+	startIPCServer(t, srv, socketPath)
+	source := &ipcRunStateSource{socketPath: socketPath}
+
+	passedDeadline := func(t *testing.T) context.Context {
+		t.Helper()
+		ending, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+		t.Cleanup(cancel)
+		return passedDeadlineContext{ending}
+	}
+
+	t.Run("a run-state read", func(t *testing.T) {
+		run, err := source.Reconcile(passedDeadline(t), "run-1")
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("Reconcile = %+v, %v; want the deadline's error and no run", run, err)
+		}
+		if n := getRunCalls.Load(); n != 0 {
+			t.Fatalf("get_run calls = %d, want none once the deadline has passed", n)
+		}
+	})
+
+	t.Run("a health probe", func(t *testing.T) {
+		err := source.probeHealth(passedDeadline(t))
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("probeHealth = %v; want the deadline's error, since no probe was sent", err)
+		}
+		if n := healthCalls.Load(); n != 0 {
+			t.Fatalf("health calls = %d, want none once the deadline has passed", n)
+		}
+	})
+}
+
 func TestAxiRun_WaitElapsedAgainstLiveIdleDaemon(t *testing.T) {
 	fx := newAxiTimeoutFixture(t, axiTimeoutOpts{})
 	fx.setGetRun(func(context.Context, int) (*ipc.RunInfo, error) {
