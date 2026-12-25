@@ -202,10 +202,12 @@ func (s *heldReviewGateStep) executionCount() int {
 // TestAnswerReviewQuestionDuringARecoveredGatesRecheckResumesTheReviewerOnce
 // answers the last open review question while the run's recovered review gate
 // is making its first look for answered questions after a daemon restart. The
-// gate takes answers by then, so the answer releases it as it does a gate
-// parked in the same process. The look that was under way then finds the
-// question answered too, and must not release the gate a second time: the
-// reviewer is resumed with the answers once.
+// gate takes answers by then, so the answer is accepted as at a gate parked in
+// the same process, and the run completes with one answer round. The look that
+// was under way asks for the same, so this test cannot tell which of the two
+// released the gate. That an accepted response beats the look is held by
+// TestExecutor_AnAcceptedAnswerBeatsARecoveredGatesLookThatResumesTheReviewer
+// in internal/pipeline.
 func TestAnswerReviewQuestionDuringARecoveredGatesRecheckResumesTheReviewerOnce(t *testing.T) {
 	p := paths.WithRoot(t.TempDir())
 	if err := p.EnsureDirs(); err != nil {
@@ -318,7 +320,7 @@ func TestAnswerReviewQuestionDuringARecoveredGatesRecheckResumesTheReviewerOnce(
 		t.Fatal("the answered gate never let the run go on")
 	}
 	if n := step.executionCount(); n != 1 {
-		t.Fatalf("the review step ran %d times after one answer, want 1: the answer and the gate's own look must release it once between them", n)
+		t.Fatalf("the review step ran %d times after one answer, want 1", n)
 	}
 	rounds, err := database.GetRoundsByStep(stepResult.ID)
 	if err != nil {

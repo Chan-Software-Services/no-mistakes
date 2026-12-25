@@ -18,15 +18,16 @@ const (
 	stepMismatchRefusal = `step mismatch: responding to "test" but "ci" is awaiting approval`
 )
 
-// heldRecheck is a recovered CI gate inside the first re-check Resume makes of
-// it after a restart, which the test holds open. The gate takes answers the
+// heldRecheck is a recovered gate inside the first re-check Resume makes of it
+// after a restart, which the test holds open. The gate takes answers the
 // whole time, as a gate parked in the same process does during its re-check.
 type heldRecheck struct {
 	t        *testing.T
 	exec     *Executor
 	database *db.DB
 	runID    string
-	step     *reconcilingApprovalStep
+	// step is the CI gate's step, nil for a gate holdRecheck did not start.
+	step *reconcilingApprovalStep
 	// release lets the re-check return; it is safe to call more than once.
 	release  func()
 	done     chan error
@@ -60,7 +61,15 @@ func holdRecheck(t *testing.T, timeout time.Duration, findings string, configure
 	}
 	h.exec = NewExecutor(database, p, nil, nil, []Step{step}, nil)
 	h.exec.SetGateReconcileTimings(time.Hour, timeout)
+	h.resume(run, repo, step.started)
+	return h
+}
 
+// resume starts Resume on run and returns once started is closed, which the
+// gate's held re-check does.
+func (h *heldRecheck) resume(run *db.Run, repo *db.Repo, started <-chan struct{}) {
+	t := h.t
+	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	go func() { h.done <- h.exec.Resume(ctx, run, repo, t.TempDir()) }()
 	t.Cleanup(func() {
@@ -77,11 +86,10 @@ func holdRecheck(t *testing.T, timeout time.Duration, findings string, configure
 	})
 
 	select {
-	case <-step.started:
+	case <-started:
 	case <-time.After(5 * time.Second):
 		t.Fatal("the recovered gate's re-check did not start")
 	}
-	return h
 }
 
 // wait returns what Resume returned.
@@ -267,6 +275,62 @@ func TestExecutor_AnAcceptedAnswerBeatsARecheckThatResolvesTheRecoveredGate(t *t
 	}
 	h.requireRun(types.RunFailed, types.StepStatusFailed)
 	h.requireNoGate("after the abort")
+}
+
+// heldAnswerLookStep is a review gate's step whose first look for answered
+// review questions is held until release is closed, and then asks for the
+// reviewer to be resumed with the answers.
+type heldAnswerLookStep struct {
+	started chan struct{}
+	release chan struct{}
+	runs    atomic.Int64
+}
+
+func (s *heldAnswerLookStep) Name() types.StepName { return types.StepReview }
+
+func (s *heldAnswerLookStep) Execute(*StepContext) (*StepOutcome, error) {
+	s.runs.Add(1)
+	return &StepOutcome{}, nil
+}
+
+func (s *heldAnswerLookStep) ResumeApprovalGate(*StepContext, string) (types.ApprovalAction, bool, error) {
+	close(s.started)
+	<-s.release
+	return types.ActionAnswer, true, nil
+}
+
+// TestExecutor_AnAcceptedAnswerBeatsARecoveredGatesLookThatResumesTheReviewer
+// sends an abort while the recovered review gate's look for answers is about to
+// ask for the reviewer to be resumed. The abort was accepted first, so it
+// decides the gate: the run is aborted and the reviewer is not resumed.
+func TestExecutor_AnAcceptedAnswerBeatsARecoveredGatesLookThatResumesTheReviewer(t *testing.T) {
+	database, p, run, repo := setupTest(t)
+	findings := `{"findings":[{"id":"question-q1","severity":"warning","description":"keep the flag?","action":"ask-user","category":"review-question"}],"summary":"one question"}`
+	run = parkRecoveredGateWithFindings(t, database, run, types.StepReview, findings)
+	step := &heldAnswerLookStep{started: make(chan struct{}), release: make(chan struct{})}
+	h := &heldRecheck{
+		t:        t,
+		database: database,
+		runID:    run.ID,
+		release:  sync.OnceFunc(func() { close(step.release) }),
+		done:     make(chan error, 1),
+	}
+	h.exec = NewExecutor(database, p, nil, nil, []Step{step}, nil)
+	h.exec.SetGateReconcileTimings(time.Hour, time.Minute)
+	h.resume(run, repo, step.started)
+
+	if err := h.exec.Respond(types.StepReview, types.ActionAbort, nil); err != nil {
+		t.Fatalf("an abort of the recovered gate was refused during its look for answers: %v", err)
+	}
+	h.release()
+
+	if err := h.wait(); err == nil || err.Error() != "step review: aborted by user" {
+		t.Errorf("Resume() error = %v, want the accepted abort", err)
+	}
+	if runs := step.runs.Load(); runs != 0 {
+		t.Errorf("the review step ran %d times after the abort, want 0", runs)
+	}
+	h.requireRun(types.RunFailed, types.StepStatusFailed)
 }
 
 // TestExecutor_AFatalRecheckOfARecoveredGateFailsTheRunOverAnAcceptedAnswer
