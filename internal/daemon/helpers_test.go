@@ -29,7 +29,9 @@ const waitLimit = 60 * time.Second
 
 // shutdownLimit bounds a test's wait for a daemon to stop. RunManager.Shutdown
 // waits 30 seconds for its runs and then lets the daemon stop with them still
-// going, so only a shorter limit fails on a run that ignores shutdown.
+// going, so only a shorter limit fails on a run that ignores shutdown. A
+// deferred stop that proves nothing about its test may wait out that give-up on
+// waitLimit instead.
 const shutdownLimit = 25 * time.Second
 
 func TestMain(m *testing.M) {
