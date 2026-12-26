@@ -71,7 +71,7 @@ func TestRecoverOnStartup_AnAnswerDuringTheRecoveredGatesRecheckIsTaken(t *testi
 		}
 		select {
 		case <-errCh:
-		// Shutdown waits for in-flight recovery cleanup.
+		// Shutdown waits up to 30 seconds for in-flight recovery cleanup.
 		case <-time.After(waitLimit):
 			t.Error("daemon did not stop")
 		}

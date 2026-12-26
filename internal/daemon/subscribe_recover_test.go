@@ -258,8 +258,8 @@ func TestSubscribeToCompletedRunYieldsOneGapThenCloses(t *testing.T) {
 	// executor writes the terminal status, and only afterwards does the run
 	// goroutine finish its post-run housekeeping and close the run's
 	// subscribers. Subscribing inside that window still registers a live
-	// mailbox, so the stream stays open until housekeeping ends, which takes
-	// long on Windows.
+	// mailbox, so the stream stays open until the run goroutine closes its
+	// subscribers.
 	//
 	// A subscription's own close is the daemon's signal for exactly this, so
 	// drain one to the end first. Both orderings are safe: if the run is
@@ -516,7 +516,7 @@ func TestRecoverOnStartup_ResumesParkedRun(t *testing.T) {
 		}
 		select {
 		case <-errCh:
-		// Shutdown waits for in-flight recovery cleanup.
+		// Shutdown waits up to 30 seconds for in-flight recovery cleanup.
 		case <-time.After(waitLimit):
 			t.Error("daemon did not stop")
 		}
@@ -623,7 +623,7 @@ func TestRecoverOnStartup_ReconcilesHistoricalCIGateFromCurrentPRState(t *testin
 				}
 				select {
 				case <-errCh:
-				// Shutdown waits for in-flight recovery cleanup.
+				// Shutdown waits up to 30 seconds for in-flight recovery cleanup.
 				case <-time.After(waitLimit):
 					t.Error("daemon did not stop")
 				}

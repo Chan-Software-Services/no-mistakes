@@ -643,7 +643,8 @@ func shutdownTestDaemonAndWaitForCleanup(t *testing.T, p *paths.Paths) {
 	}
 	client.Close()
 
-	// Worktree removal runs before the socket disappears.
+	// Shutdown waits up to 30 seconds for worktree removal before the socket
+	// disappears.
 	deadline := time.Now().Add(waitLimit)
 	for time.Now().Before(deadline) {
 		if _, err := os.Stat(p.Socket()); os.IsNotExist(err) {
