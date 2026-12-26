@@ -81,7 +81,7 @@ func TestWaitForDaemonStopRetriesProcessProbeErrors(t *testing.T) {
 	if err := p.EnsureDirs(); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("NM_TEST_DAEMON_STOP_TIMEOUT", "500ms")
+	t.Setenv("NM_TEST_DAEMON_STOP_TIMEOUT", waitLimit.String())
 
 	oldHealthCheck := daemonHealthCheck
 	oldProcessRunning := daemonProcessRunning
