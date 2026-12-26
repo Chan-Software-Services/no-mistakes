@@ -284,7 +284,7 @@ func TestExecutor_RevalidationGateRemainsRecoverable(t *testing.T) {
 	cancel()
 	select {
 	case <-done:
-	case <-time.After(3 * time.Second):
+	case <-time.After(waitLimit):
 		t.Fatal("executor did not stop after cancellation")
 	}
 }

@@ -78,7 +78,7 @@ func TestExecutor_FixEmitsFixReviewStatusWithoutStreamingTheDiff(t *testing.T) {
 		if err != nil {
 			t.Fatalf("expected no error, got: %v", err)
 		}
-	case <-time.After(5 * time.Second):
+	case <-time.After(waitLimit):
 		t.Fatal("executor timed out")
 	}
 }
@@ -140,7 +140,7 @@ func TestExecutor_FixEmitsFixingStatusImmediately(t *testing.T) {
 		t.Fatalf("fix round start = %d, want after initial round start %d", *fixing[0].RoundStartedAt, initialRoundStartedAt)
 	}
 
-	deadline := time.Now().Add(2 * time.Second)
+	deadline := time.Now().Add(waitLimit)
 	for time.Now().Before(deadline) {
 		if event := events.findLast(ipc.EventStepCompleted, string(types.StepStatusFixing)); event != nil {
 			break
@@ -161,7 +161,7 @@ func TestExecutor_FixEmitsFixingStatusImmediately(t *testing.T) {
 		if err != nil {
 			t.Fatalf("expected no error, got: %v", err)
 		}
-	case <-time.After(5 * time.Second):
+	case <-time.After(waitLimit):
 		t.Fatal("executor timed out")
 	}
 }
@@ -217,7 +217,7 @@ func TestExecutor_FixingEventIncludesFindingStats(t *testing.T) {
 		if err != nil {
 			t.Fatalf("expected no error, got: %v", err)
 		}
-	case <-time.After(5 * time.Second):
+	case <-time.After(waitLimit):
 		t.Fatal("executor timed out")
 	}
 }
@@ -261,7 +261,7 @@ func TestExecutor_FixReviewNoChanges(t *testing.T) {
 		if err != nil {
 			t.Fatalf("expected no error, got: %v", err)
 		}
-	case <-time.After(5 * time.Second):
+	case <-time.After(waitLimit):
 		t.Fatal("executor timed out")
 	}
 }
@@ -307,7 +307,7 @@ func TestExecutor_FixSetsPreviousFindings(t *testing.T) {
 		if err != nil {
 			t.Fatalf("expected no error, got: %v", err)
 		}
-	case <-time.After(5 * time.Second):
+	case <-time.After(waitLimit):
 		t.Fatal("executor timed out")
 	}
 
@@ -425,7 +425,7 @@ func TestExecutor_FixAppliesUserInstructionsAndAddedFindings(t *testing.T) {
 		if err != nil {
 			t.Fatalf("expected no error, got: %v", err)
 		}
-	case <-time.After(5 * time.Second):
+	case <-time.After(waitLimit):
 		t.Fatal("executor timed out")
 	}
 
@@ -522,7 +522,7 @@ func TestExecutor_FixUsesSelectedFindingIDsOnly(t *testing.T) {
 		if err != nil {
 			t.Fatalf("expected no error, got: %v", err)
 		}
-	case <-time.After(5 * time.Second):
+	case <-time.After(waitLimit):
 		t.Fatal("executor timed out")
 	}
 
@@ -574,7 +574,7 @@ func TestExecutor_FixClearsStoredFindingsAfterSuccessfulReRun(t *testing.T) {
 		if err != nil {
 			t.Fatalf("expected no error, got: %v", err)
 		}
-	case <-time.After(5 * time.Second):
+	case <-time.After(waitLimit):
 		t.Fatal("executor timed out")
 	}
 
@@ -627,7 +627,7 @@ func TestExecutor_FixPersistsFollowUpRoundAsAutoFix(t *testing.T) {
 		if err != nil {
 			t.Fatalf("expected no error, got: %v", err)
 		}
-	case <-time.After(5 * time.Second):
+	case <-time.After(waitLimit):
 		t.Fatal("executor timed out")
 	}
 
@@ -696,7 +696,7 @@ func TestExecutor_FixSelectedFindingsRewritesSummary(t *testing.T) {
 		if err != nil {
 			t.Fatalf("expected no error, got: %v", err)
 		}
-	case <-time.After(5 * time.Second):
+	case <-time.After(waitLimit):
 		t.Fatal("executor timed out")
 	}
 
@@ -755,7 +755,7 @@ func TestExecutor_UserFixRecordsSelectedFindingIDsAndFixSummary(t *testing.T) {
 		if err != nil {
 			t.Fatalf("expected no error, got: %v", err)
 		}
-	case <-time.After(5 * time.Second):
+	case <-time.After(waitLimit):
 		t.Fatal("executor timed out")
 	}
 

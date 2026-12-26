@@ -87,7 +87,7 @@ func TestProcessRunningTreatsZombieAsNotRunning(t *testing.T) {
 		_ = cmd.Wait()
 	}()
 
-	deadline := time.Now().Add(2 * time.Second)
+	deadline := time.Now().Add(waitLimit)
 	for time.Now().Before(deadline) {
 		running, err := processRunning(cmd.Process.Pid)
 		if err != nil {

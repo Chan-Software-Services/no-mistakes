@@ -97,7 +97,7 @@ func TestCancelledRunReapsTheRunsDockerObjects(t *testing.T) {
 	runID := pushTestRun(t, p, d, "docker-reap-cancelled")
 	select {
 	case <-started:
-	case <-time.After(15 * time.Second):
+	case <-time.After(waitLimit):
 		t.Fatal("the run's step never started")
 	}
 	client, err := ipc.Dial(p.Socket())
@@ -109,7 +109,7 @@ func TestCancelledRunReapsTheRunsDockerObjects(t *testing.T) {
 		t.Fatal(err)
 	}
 	// waitForRunTerminalState waits for completed or failed only.
-	deadline := time.Now().Add(15 * time.Second)
+	deadline := time.Now().Add(waitLimit)
 	for {
 		run, err := d.GetRun(runID)
 		if err != nil {

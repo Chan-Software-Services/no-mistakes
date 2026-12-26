@@ -71,14 +71,14 @@ func TestRecoverOnStartup_AnAnswerDuringTheRecoveredGatesRecheckIsTaken(t *testi
 		}
 		select {
 		case <-errCh:
-		// Match RunManager.Shutdown's 30-second in-flight drain budget.
-		case <-time.After(35 * time.Second):
+		// Shutdown waits for in-flight recovery cleanup.
+		case <-time.After(waitLimit):
 			t.Error("daemon did not stop")
 		}
 	}()
 	waitForDaemonReady(t, p)
 
-	lookupDeadline := time.Now().Add(30 * time.Second)
+	lookupDeadline := time.Now().Add(waitLimit)
 	for {
 		logData, _ := os.ReadFile(ghLog)
 		if strings.Contains(string(logData), "pr view 42") {
@@ -277,13 +277,13 @@ func TestAnswerReviewQuestionDuringARecoveredGatesRecheckResumesTheReviewerOnce(
 		cancel()
 		select {
 		case <-done:
-		case <-time.After(10 * time.Second):
+		case <-time.After(waitLimit):
 			t.Error("recovered executor never finished")
 		}
 	})
 	select {
 	case <-step.started:
-	case <-time.After(5 * time.Second):
+	case <-time.After(waitLimit):
 		t.Fatal("the recovered gate's first look for answers did not start")
 	}
 
@@ -316,7 +316,7 @@ func TestAnswerReviewQuestionDuringARecoveredGatesRecheckResumesTheReviewerOnce(
 		if err != nil {
 			t.Fatalf("resume after the answer: %v", err)
 		}
-	case <-time.After(10 * time.Second):
+	case <-time.After(waitLimit):
 		t.Fatal("the answered gate never let the run go on")
 	}
 	if n := step.executionCount(); n != 1 {

@@ -80,14 +80,14 @@ func (h *heldRecheck) resume(run *db.Run, repo *db.Repo, started <-chan struct{}
 		}
 		select {
 		case <-h.done:
-		case <-time.After(5 * time.Second):
+		case <-time.After(waitLimit):
 			t.Error("recovered executor did not finish")
 		}
 	})
 
 	select {
 	case <-started:
-	case <-time.After(5 * time.Second):
+	case <-time.After(waitLimit):
 		t.Fatal("the recovered gate's re-check did not start")
 	}
 }
@@ -99,7 +99,7 @@ func (h *heldRecheck) wait() error {
 	case err := <-h.done:
 		h.finished = true
 		return err
-	case <-time.After(5 * time.Second):
+	case <-time.After(waitLimit):
 		h.t.Fatal("the recovered run did not end")
 		return nil
 	}
@@ -227,14 +227,14 @@ func TestExecutor_ARecheckThatCompletesTheRecoveredGateFirstLeavesNoGateToAnswer
 		}
 		select {
 		case <-done:
-		case <-time.After(5 * time.Second):
+		case <-time.After(waitLimit):
 			t.Error("recovered executor did not finish")
 		}
 	})
 
 	select {
 	case <-entered:
-	case <-time.After(5 * time.Second):
+	case <-time.After(waitLimit):
 		t.Fatal("the step after the completed gate did not start")
 	}
 	if err := exec.Respond(types.StepPR, types.ActionApprove, nil); err == nil || err.Error() != noGateRefusal {
@@ -248,7 +248,7 @@ func TestExecutor_ARecheckThatCompletesTheRecoveredGateFirstLeavesNoGateToAnswer
 		if err != nil {
 			t.Fatalf("Resume() error = %v", err)
 		}
-	case <-time.After(5 * time.Second):
+	case <-time.After(waitLimit):
 		t.Fatal("recovered run did not complete")
 	}
 	if runs := nextRuns.Load(); runs != 1 {

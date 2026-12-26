@@ -322,7 +322,7 @@ func TestListDaemonProcesses_FindsSpawnedDaemonRunHelper(t *testing.T) {
 		_, _ = helper.Process.Wait()
 	}()
 
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := time.Now().Add(waitLimit)
 	var found bool
 	for time.Now().Before(deadline) && !found {
 		infos, err := listDaemonProcesses()

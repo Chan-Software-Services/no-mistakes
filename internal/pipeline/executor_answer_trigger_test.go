@@ -79,19 +79,12 @@ func TestExecutor_RecoveredAnswerRoundIsTriggeredAsAnAnswer(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { done <- exec.Resume(context.Background(), run, repo, t.TempDir()) }()
 
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		if err := exec.Respond(types.StepReview, types.ActionAnswer, nil); err == nil {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("recovered gate never accepted an answer")
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+	respondWhenOpen(t, func() error {
+		return exec.Respond(types.StepReview, types.ActionAnswer, nil)
+	})
 	select {
 	case <-finalized:
-	case <-time.After(5 * time.Second):
+	case <-time.After(waitLimit):
 		t.Fatal("recovered finalize turn never ran")
 	}
 	select {
@@ -99,7 +92,7 @@ func TestExecutor_RecoveredAnswerRoundIsTriggeredAsAnAnswer(t *testing.T) {
 		if err != nil {
 			t.Fatalf("resume: %v", err)
 		}
-	case <-time.After(10 * time.Second):
+	case <-time.After(waitLimit):
 		t.Fatal("recovered executor timed out")
 	}
 
@@ -149,7 +142,7 @@ func TestExecutor_AnswerActionIsRefusedForAnyStepButReview(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), "only a review response") {
 			t.Fatalf("Execute() error = %v, want the answer action refused for a non-review step", err)
 		}
-	case <-time.After(10 * time.Second):
+	case <-time.After(waitLimit):
 		t.Fatal("the run neither failed nor completed after an out-of-scope answer")
 	}
 
@@ -246,19 +239,12 @@ func TestExecutor_RecoveredAnswerRoundInheritsAFixReviewGatesContext(t *testing.
 	done := make(chan error, 1)
 	go func() { done <- exec.Resume(context.Background(), run, repo, t.TempDir()) }()
 
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		if err := exec.Respond(types.StepReview, types.ActionAnswer, nil); err == nil {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("recovered fix_review gate never accepted an answer")
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+	respondWhenOpen(t, func() error {
+		return exec.Respond(types.StepReview, types.ActionAnswer, nil)
+	})
 	select {
 	case <-finalized:
-	case <-time.After(5 * time.Second):
+	case <-time.After(waitLimit):
 		t.Fatal("recovered finalize turn never ran")
 	}
 	select {
@@ -266,7 +252,7 @@ func TestExecutor_RecoveredAnswerRoundInheritsAFixReviewGatesContext(t *testing.
 		if err != nil {
 			t.Fatalf("resume: %v", err)
 		}
-	case <-time.After(10 * time.Second):
+	case <-time.After(waitLimit):
 		t.Fatal("recovered executor timed out")
 	}
 
@@ -363,19 +349,12 @@ func TestExecutor_RecoveredAnswerRoundKeepsTheOutstandingFindings(t *testing.T) 
 	done := make(chan error, 1)
 	go func() { done <- exec.Resume(context.Background(), run, repo, t.TempDir()) }()
 
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		if err := exec.Respond(types.StepReview, types.ActionAnswer, nil); err == nil {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("recovered fix_review gate never accepted an answer")
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+	respondWhenOpen(t, func() error {
+		return exec.Respond(types.StepReview, types.ActionAnswer, nil)
+	})
 	select {
 	case <-finalized:
-	case <-time.After(5 * time.Second):
+	case <-time.After(waitLimit):
 		t.Fatal("recovered finalize turn never ran")
 	}
 
@@ -395,7 +374,7 @@ func TestExecutor_RecoveredAnswerRoundKeepsTheOutstandingFindings(t *testing.T) 
 	}
 	select {
 	case <-done:
-	case <-time.After(10 * time.Second):
+	case <-time.After(waitLimit):
 		t.Fatal("recovered executor timed out")
 	}
 }

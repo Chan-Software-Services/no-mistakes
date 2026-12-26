@@ -50,7 +50,7 @@ func TestExecutor_ApprovalFix(t *testing.T) {
 		if err != nil {
 			t.Fatalf("expected no error, got: %v", err)
 		}
-	case <-time.After(5 * time.Second):
+	case <-time.After(waitLimit):
 		t.Fatal("executor timed out")
 	}
 
@@ -110,7 +110,7 @@ func TestExecutor_AwaitingAgentMarkerSetOnGateClearedOnRespond(t *testing.T) {
 		if err != nil {
 			t.Fatalf("executor error: %v", err)
 		}
-	case <-time.After(5 * time.Second):
+	case <-time.After(waitLimit):
 		t.Fatal("executor timed out")
 	}
 
@@ -205,7 +205,7 @@ func TestExecutor_ResumeRestoresParkedGateAndReviewSessions(t *testing.T) {
 			if err != nil && !t.Failed() {
 				t.Errorf("resume: %v", err)
 			}
-		case <-time.After(5 * time.Second):
+		case <-time.After(waitLimit):
 			if !t.Failed() {
 				t.Error("recovered executor timed out")
 			}
@@ -218,20 +218,12 @@ func TestExecutor_ResumeRestoresParkedGateAndReviewSessions(t *testing.T) {
 		done <- exec.Resume(context.Background(), run, repo, t.TempDir())
 	}()
 
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		err := exec.Respond(types.StepReview, types.ActionFix, []string{"review-1"})
-		if err == nil {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("recovered gate never accepted a response: %v", err)
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+	respondWhenOpen(t, func() error {
+		return exec.Respond(types.StepReview, types.ActionFix, []string{"review-1"})
+	})
 	select {
 	case <-fixStarted:
-	case <-time.After(5 * time.Second):
+	case <-time.After(waitLimit):
 		t.Fatal("recovered fix did not start")
 	}
 	fixing, err := database.GetStepResult(stepResult.ID)
@@ -267,7 +259,7 @@ func TestExecutor_ResumeRestoresParkedGateAndReviewSessions(t *testing.T) {
 			t.Fatalf("resume: %v", err)
 		}
 		finished = true
-	case <-time.After(5 * time.Second):
+	case <-time.After(waitLimit):
 		t.Fatal("recovered executor timed out")
 	}
 
@@ -329,16 +321,9 @@ func TestExecutor_ResumePromotesDurableReviewedCandidateOnApproval(t *testing.T)
 	workDir := t.TempDir()
 	done := make(chan error, 1)
 	go func() { done <- exec.Resume(context.Background(), run, repo, workDir) }()
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		if err := exec.Respond(types.StepReview, types.ActionApprove, nil); err == nil {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("recovered review never accepted approval")
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+	respondWhenOpen(t, func() error {
+		return exec.Respond(types.StepReview, types.ActionApprove, nil)
+	})
 	if err := <-done; err != nil {
 		t.Fatal(err)
 	}
@@ -390,7 +375,7 @@ func TestExecutor_CustomGateTelemetryRedactsLabel(t *testing.T) {
 		if err != nil {
 			t.Fatalf("expected no error, got: %v", err)
 		}
-	case <-time.After(5 * time.Second):
+	case <-time.After(waitLimit):
 		t.Fatal("executor timed out")
 	}
 

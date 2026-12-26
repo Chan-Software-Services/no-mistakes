@@ -116,7 +116,7 @@ func shutdownIsolatedDaemon(t *testing.T, p *paths.Paths, pid int) {
 		_ = client.Call(ipc.MethodShutdown, &ipc.ShutdownParams{}, nil)
 		_ = client.Close()
 	}
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(waitLimit)
 	for time.Now().Before(deadline) {
 		running, err := daemonProcessRunning(pid)
 		if err == nil && !running {

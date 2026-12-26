@@ -122,7 +122,7 @@ func TestRerunRefusalDoesNotSupersedeActiveRun(t *testing.T) {
 	}
 	select {
 	case <-started:
-	case <-time.After(5 * time.Second):
+	case <-time.After(waitLimit):
 		t.Fatal("original run did not start")
 	}
 	gitCmd(t, repo.WorkingPath, "commit", "--allow-empty", "--amend", "-m", "corrected local head")

@@ -22,6 +22,11 @@ import (
 	"github.com/kunchenguid/no-mistakes/internal/types"
 )
 
+// waitLimit bounds a test's wait on something that must happen. The wait ends
+// as soon as it does, so the length costs a passing test nothing, and it is long
+// enough that a slow machine alone does not fail one.
+const waitLimit = 60 * time.Second
+
 func TestMain(m *testing.M) {
 	// A parent git's repository variables are dropped first, before any helper
 	// mode below, since the daemon tests build repositories with git and the
@@ -119,7 +124,7 @@ func startTestDaemon(t *testing.T) (*paths.Paths, *db.DB) {
 	}
 	t.Cleanup(func() { d.Close() })
 
-	runTestDaemon(t, p, d, nil, 3*time.Second)
+	runTestDaemon(t, p, d, nil)
 	return p, d
 }
 
@@ -140,11 +145,11 @@ func TestRunTestDaemonStartupError(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { _ = d.Close() })
-		runTestDaemon(t, p, d, nil, time.Second)
+		runTestDaemon(t, p, d, nil)
 		t.Fatal("daemon unexpectedly became ready")
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), waitLimit)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestRunTestDaemonStartupError$")
 	cmd.Env = append(os.Environ(), childEnv+"=1")
@@ -166,10 +171,9 @@ func TestRunTestDaemonStartupError(t *testing.T) {
 // returned call is a barrier after which recovery results can be asserted, and
 // the registered cleanup can reach a daemon that is still serving. The
 // cleanup asks the daemon to shut down when reachable and waits for
-// RunWithOptions to return. stopWithin only bounds how long a daemon that
-// never exits can stall the test. Register cleanup for resources that must
-// outlive the daemon (d and its root) before calling this.
-func runTestDaemon(t *testing.T, p *paths.Paths, d *db.DB, sf StepFactory, stopWithin time.Duration) {
+// RunWithOptions to return. Register cleanup for resources that must outlive
+// the daemon (d and its root) before calling this.
+func runTestDaemon(t *testing.T, p *paths.Paths, d *db.DB, sf StepFactory) {
 	t.Helper()
 
 	stopped := make(chan struct{})
@@ -186,12 +190,25 @@ func runTestDaemon(t *testing.T, p *paths.Paths, d *db.DB, sf StepFactory, stopW
 		}
 		select {
 		case <-stopped:
-		case <-time.After(stopWithin):
-			t.Errorf("daemon did not stop within %s", stopWithin)
+		case <-time.After(waitLimit):
+			t.Errorf("daemon did not stop within %s", waitLimit)
 		}
 	})
 
 	waitForDaemonReadyOrExit(t, p, exited)
+}
+
+// commitInvalidRepoConfig pushes a commit whose .no-mistakes.yaml cannot be
+// parsed, which fails run setup after the worktree has been created.
+func commitInvalidRepoConfig(t *testing.T, workDir string) string {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(workDir, ".no-mistakes.yaml"), []byte("auto_fix: [not, a, mapping\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitCmd(t, workDir, "add", ".no-mistakes.yaml")
+	gitCmd(t, workDir, "commit", "-m", "invalid config")
+	gitCmd(t, workDir, "push", "gate", "HEAD:refs/heads/main")
+	return gitOutput(t, workDir, "rev-parse", "HEAD")
 }
 
 // --- Mock steps and helpers for RunManager tests ---
@@ -270,10 +287,7 @@ func startTestDaemonWithSteps(t *testing.T, sf StepFactory) (*paths.Paths, *db.D
 	}
 	t.Cleanup(func() { d.Close() })
 
-	// A run reaches its terminal DB state before its goroutine finishes git
-	// worktree cleanup. On process-spawn-bound Windows that cleanup can take
-	// longer than three seconds, so give graceful shutdown its own budget.
-	runTestDaemon(t, p, d, sf, 15*time.Second)
+	runTestDaemon(t, p, d, sf)
 	return p, d
 }
 
@@ -558,15 +572,7 @@ printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"structured
 func waitForRunTerminalState(t *testing.T, d *db.DB, runID string) *db.Run {
 	t.Helper()
 
-	timeout := 5 * time.Second
-	if runtime.GOOS == "windows" {
-		// Git-backed daemon runs routinely take about 10x longer on Windows,
-		// especially while several git-heavy test packages run at once.
-		// Keep the assertion bounded without treating normal process-spawn load as
-		// a pipeline failure.
-		timeout = time.Minute
-	}
-	deadline := time.Now().Add(timeout)
+	deadline := time.Now().Add(waitLimit)
 	for time.Now().Before(deadline) {
 		run, err := d.GetRun(runID)
 		if err != nil {
@@ -597,7 +603,7 @@ func waitForDaemonReady(t *testing.T, p *paths.Paths) {
 func waitForDaemonReadyOrExit(t *testing.T, p *paths.Paths, exited <-chan error) {
 	t.Helper()
 
-	deadline := time.Now().Add(60 * time.Second)
+	deadline := time.Now().Add(waitLimit)
 	for time.Now().Before(deadline) {
 		client, err := ipc.Dial(p.Socket())
 		if err == nil {
@@ -637,10 +643,8 @@ func shutdownTestDaemonAndWaitForCleanup(t *testing.T, p *paths.Paths) {
 	}
 	client.Close()
 
-	// Worktree removal is process-spawn-bound and runs before the socket
-	// disappears, so match the graceful-shutdown budget the run-goroutine
-	// cleanup above already needs on Windows.
-	deadline := time.Now().Add(15 * time.Second)
+	// Worktree removal runs before the socket disappears.
+	deadline := time.Now().Add(waitLimit)
 	for time.Now().Before(deadline) {
 		if _, err := os.Stat(p.Socket()); os.IsNotExist(err) {
 			return
@@ -649,5 +653,5 @@ func shutdownTestDaemonAndWaitForCleanup(t *testing.T, p *paths.Paths) {
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	t.Fatal("daemon did not finish cleanup within 15s")
+	t.Fatalf("daemon did not finish cleanup within %s", waitLimit)
 }

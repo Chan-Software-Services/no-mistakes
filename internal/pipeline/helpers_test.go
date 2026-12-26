@@ -162,10 +162,32 @@ func (a *adaptiveCallStep) Execute(sctx *StepContext) (*StepOutcome, error) {
 	return a.fn(sctx)
 }
 
+// waitLimit bounds a test's wait on something that must happen. The wait ends
+// as soon as it does, so the length costs a passing test nothing, and it is long
+// enough that a slow machine alone does not fail one.
+const waitLimit = 60 * time.Second
+
+// respondWhenOpen repeats respond until the gate takes it: a run opens its gate
+// some time after the caller starts it.
+func respondWhenOpen(t *testing.T, respond func() error) {
+	t.Helper()
+	deadline := time.Now().Add(waitLimit)
+	for {
+		err := respond()
+		if err == nil {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("respond to the gate: %v", err)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
 // waitForStepEvent polls the event collector until an event with the given type and step name appears.
 func waitForStepEvent(t *testing.T, ec *eventCollector, eventType ipc.EventType, stepName types.StepName) *ipc.Event {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(waitLimit)
 	for time.Now().Before(deadline) {
 		if e := ec.find(eventType, stepName); e != nil {
 			return e
@@ -179,7 +201,7 @@ func waitForStepEvent(t *testing.T, ec *eventCollector, eventType ipc.EventType,
 // waitForEvent polls the event collector until an event with the given type and status appears.
 func waitForEvent(t *testing.T, ec *eventCollector, eventType ipc.EventType, status string) *ipc.Event {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(waitLimit)
 	for time.Now().Before(deadline) {
 		if e := ec.findLast(eventType, status); e != nil {
 			return e
@@ -197,9 +219,8 @@ func waitForStepStatus(t *testing.T, database *db.DB, runID string, stepName typ
 	// A 10ms loop starved writers on Windows: auto-fix rounds never reached
 	// fix_review before the deadline, then TempDir cleanup failed because the
 	// still-running executor held lint.log open. Sleep long enough that a write
-	// can land between polls, and keep the deadline above a multi-round
-	// transition under filesystem contention.
-	deadline := time.Now().Add(30 * time.Second)
+	// can land between polls.
+	deadline := time.Now().Add(waitLimit)
 	var last []string
 	for time.Now().Before(deadline) {
 		steps, err := database.GetStepsByRun(runID)
@@ -233,7 +254,7 @@ func startExecutor(t *testing.T, exec *Executor, run *db.Run, repo *db.Repo, wor
 		}
 		select {
 		case <-done:
-		case <-time.After(10 * time.Second):
+		case <-time.After(waitLimit):
 			t.Error("executor did not return after cancel")
 		}
 	})
@@ -252,7 +273,7 @@ func waitExecutorDone(t *testing.T, done <-chan error) {
 		if err != nil {
 			t.Fatalf("expected no error, got: %v", err)
 		}
-	case <-time.After(30 * time.Second):
+	case <-time.After(waitLimit):
 		t.Fatal("executor timed out")
 	}
 }

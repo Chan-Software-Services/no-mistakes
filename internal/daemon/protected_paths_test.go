@@ -40,7 +40,7 @@ func TestProtectedPathRefusalCancellationCleanup(t *testing.T) {
 			if err := client.Call(ipc.MethodPushReceived, push, &result); err != nil {
 				t.Fatal(err)
 			}
-			deadline := time.Now().Add(15 * time.Second)
+			deadline := time.Now().Add(waitLimit)
 			for {
 				run, err := database.GetRun(result.RunID)
 				if err != nil {
@@ -73,7 +73,7 @@ func TestProtectedPathRefusalCancellationCleanup(t *testing.T) {
 				}
 			}
 			var run *db.Run
-			deadline = time.Now().Add(15 * time.Second)
+			deadline = time.Now().Add(waitLimit)
 			for {
 				run, err = database.GetRun(result.RunID)
 				if err != nil {
@@ -97,7 +97,7 @@ func TestProtectedPathRefusalCancellationCleanup(t *testing.T) {
 				assertProtectedWorktreePreserved(t, workDir, head)
 				return
 			}
-			deadline = time.Now().Add(15 * time.Second)
+			deadline = time.Now().Add(waitLimit)
 			for {
 				if _, err := os.Stat(workDir); os.IsNotExist(err) {
 					return
@@ -127,7 +127,7 @@ func TestProtectedPathRefusalSurvivesShutdownCleanup(t *testing.T) {
 	}, &result); err != nil {
 		t.Fatal(err)
 	}
-	deadline := time.Now().Add(15 * time.Second)
+	deadline := time.Now().Add(waitLimit)
 	for {
 		run, err := database.GetRun(result.RunID)
 		if err != nil {
@@ -145,7 +145,7 @@ func TestProtectedPathRefusalSurvivesShutdownCleanup(t *testing.T) {
 		t.Fatal(err)
 	}
 	client.Close()
-	deadline = time.Now().Add(15 * time.Second)
+	deadline = time.Now().Add(waitLimit)
 	for {
 		if _, err := os.Stat(p.Socket()); os.IsNotExist(err) {
 			break
@@ -314,7 +314,7 @@ func TestProtectedPathPushApprovalCannotSkipPublicationOrDiscardEdits(t *testing
 		t.Fatal(err)
 	}
 	workDir := p.WorktreeDir(repo.ID, result.RunID)
-	deadline := time.Now().Add(15 * time.Second)
+	deadline := time.Now().Add(waitLimit)
 	for {
 		run, err := database.GetRun(result.RunID)
 		if err != nil {
@@ -334,7 +334,7 @@ func TestProtectedPathPushApprovalCannotSkipPublicationOrDiscardEdits(t *testing
 	}, nil)
 	if approvalErr == nil {
 		run := waitForRunTerminalState(t, database, result.RunID)
-		deadline := time.Now().Add(15 * time.Second)
+		deadline := time.Now().Add(waitLimit)
 		for time.Now().Before(deadline) {
 			if _, err := os.Stat(workDir); os.IsNotExist(err) {
 				break
@@ -375,7 +375,7 @@ func TestProtectedPathPushApprovalCannotSkipPublicationOrDiscardEdits(t *testing
 		t.Fatalf("published head = %s, want %s", got, headSHA)
 	}
 	t.Logf("after explicit resolution + respond fix: run=%s last_pushed_sha=%s bare-remote feature=%s", run.Status, *run.LastPushedSHA, gitOutput(t, publicationDir, "rev-parse", "refs/heads/feature"))
-	deadline = time.Now().Add(15 * time.Second)
+	deadline = time.Now().Add(waitLimit)
 	for time.Now().Before(deadline) {
 		if _, err := os.Stat(workDir); os.IsNotExist(err) {
 			t.Logf("after successful publication: worktree stat=%v", err)
@@ -429,7 +429,7 @@ func TestProtectedPathRefusalParksBeforeManagerCleanup(t *testing.T) {
 			}, &result); err != nil {
 				t.Fatal(err)
 			}
-			deadline := time.Now().Add(15 * time.Second)
+			deadline := time.Now().Add(waitLimit)
 			for {
 				run, err := database.GetRun(result.RunID)
 				if err != nil {

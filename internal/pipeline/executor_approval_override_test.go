@@ -55,7 +55,7 @@ func runApprovalOverrideCase(t *testing.T, step Step) *string {
 		if err != nil {
 			t.Fatalf("Execute() error = %v, want approval to complete the run", err)
 		}
-	case <-time.After(5 * time.Second):
+	case <-time.After(waitLimit):
 		t.Fatal("executor did not complete after approval")
 	}
 
@@ -194,24 +194,16 @@ func TestExecutor_ApprovalOverride_RecoveredPathStillFailing(t *testing.T) {
 	// has reached e.waiting = true yet. Retry Respond instead of gating on a
 	// step-local channel: this step deliberately implements no
 	// ApprovalGateReconciler hook to observe.
-	deadline := time.Now().Add(5 * time.Second)
-	var respondErr error
-	for time.Now().Before(deadline) {
-		if respondErr = exec.Respond(types.StepCI, types.ActionApprove, nil); respondErr == nil {
-			break
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
-	if respondErr != nil {
-		t.Fatalf("Respond(approve) error = %v", respondErr)
-	}
+	respondWhenOpen(t, func() error {
+		return exec.Respond(types.StepCI, types.ActionApprove, nil)
+	})
 
 	select {
 	case err := <-done:
 		if err != nil {
 			t.Fatalf("Resume() error = %v, want approval to complete the run", err)
 		}
-	case <-time.After(5 * time.Second):
+	case <-time.After(waitLimit):
 		t.Fatal("resumed executor did not complete after approval")
 	}
 
@@ -305,7 +297,7 @@ func TestExecutor_ApprovalOverride_RunCompletedEventCarriesReason(t *testing.T) 
 		if err != nil {
 			t.Fatalf("Execute() error = %v", err)
 		}
-	case <-time.After(5 * time.Second):
+	case <-time.After(waitLimit):
 		t.Fatal("executor did not complete after approval")
 	}
 

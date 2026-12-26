@@ -207,7 +207,7 @@ func TestExecutor_AccumulatesParkedDuration(t *testing.T) {
 		if err != nil {
 			t.Fatalf("execute: %v", err)
 		}
-	case <-time.After(5 * time.Second):
+	case <-time.After(waitLimit):
 		t.Fatal("executor timed out")
 	}
 

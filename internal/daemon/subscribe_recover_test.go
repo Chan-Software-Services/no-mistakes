@@ -46,10 +46,8 @@ func TestSubscribeReceivesEvents(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Wait for step to reach awaiting_approval. Reaching the gate spawns git
-	// and agent processes, which is slow on process-spawn-bound Windows
-	// hosts, so use the same Windows-aware budget as waitForDaemonReady.
-	deadline := time.Now().Add(60 * time.Second)
+	// Wait for step to reach awaiting_approval.
+	deadline := time.Now().Add(waitLimit)
 	for time.Now().Before(deadline) {
 		steps, _ := d.GetStepsByRun(pushResult.RunID)
 		for _, s := range steps {
@@ -95,7 +93,7 @@ subscribeNow:
 	}()
 
 	var collected []ipc.Event
-	terminalDeadline := time.Now().Add(60 * time.Second)
+	terminalDeadline := time.Now().Add(waitLimit)
 	for {
 		var result ipc.GetRunResult
 		callErr := client.Call(ipc.MethodGetRun, &ipc.GetRunParams{RunID: pushResult.RunID}, &result)
@@ -121,7 +119,7 @@ subscribeNow:
 		time.Sleep(50 * time.Millisecond)
 	}
 
-	closeDeadline := time.Now().Add(30 * time.Second)
+	closeDeadline := time.Now().Add(waitLimit)
 	for {
 		select {
 		case event, ok := <-events:
@@ -185,7 +183,7 @@ func TestSubscribeToSlowRunReceivesEvents(t *testing.T) {
 	// Wait for the slow step to start.
 	select {
 	case <-started:
-	case <-time.After(5 * time.Second):
+	case <-time.After(waitLimit):
 		t.Fatal("slow step never started")
 	}
 
@@ -213,7 +211,7 @@ func TestSubscribeToSlowRunReceivesEvents(t *testing.T) {
 
 	// The subscriber channel should close when the first run ends.
 	eventCount := 0
-	timeout := time.After(5 * time.Second)
+	timeout := time.After(waitLimit)
 	for {
 		select {
 		case _, ok := <-ch:
@@ -260,8 +258,8 @@ func TestSubscribeToCompletedRunYieldsOneGapThenCloses(t *testing.T) {
 	// executor writes the terminal status, and only afterwards does the run
 	// goroutine finish its post-run housekeeping and close the run's
 	// subscribers. Subscribing inside that window still registers a live
-	// mailbox, so the stream stays open until housekeeping ends - on Windows,
-	// longer than the close budget below.
+	// mailbox, so the stream stays open until housekeeping ends, which takes
+	// long on Windows.
 	//
 	// A subscription's own close is the daemon's signal for exactly this, so
 	// drain one to the end first. Both orderings are safe: if the run is
@@ -271,7 +269,7 @@ func TestSubscribeToCompletedRunYieldsOneGapThenCloses(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer cancelWarmup()
-	deadline := time.After(60 * time.Second)
+	deadline := time.After(waitLimit)
 	for draining := true; draining; {
 		select {
 		case _, ok := <-warmup:
@@ -298,7 +296,7 @@ func TestSubscribeToCompletedRunYieldsOneGapThenCloses(t *testing.T) {
 		if first.Type != ipc.EventStreamGap {
 			t.Fatalf("first frame = %s, want %s", first.Type, ipc.EventStreamGap)
 		}
-	case <-time.After(5 * time.Second):
+	case <-time.After(waitLimit):
 		t.Fatal("no frame for completed run")
 	}
 
@@ -307,7 +305,7 @@ func TestSubscribeToCompletedRunYieldsOneGapThenCloses(t *testing.T) {
 		if ok {
 			t.Fatal("expected the stream to close after the single gap frame")
 		}
-	case <-time.After(5 * time.Second):
+	case <-time.After(waitLimit):
 		t.Fatal("channel was not closed for completed run")
 	}
 }
@@ -357,7 +355,7 @@ func TestRecoverStaleRunsOnStartup(t *testing.T) {
 
 	runTestDaemon(t, p, d, func() []pipeline.Step {
 		return []pipeline.Step{&mockPassStep{name: types.StepReview}}
-	}, 3*time.Second)
+	})
 
 	// Verify the stale run was marked as failed.
 	run, err := d.GetRun(staleRun.ID)
@@ -422,7 +420,7 @@ func TestRecoverOnStartup_FinalizesLegacyTerminalPRRun(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			runTestDaemon(t, p, database, func() []pipeline.Step { return []pipeline.Step{&mockPassStep{name: types.StepCI}} }, 3*time.Second)
+			runTestDaemon(t, p, database, func() []pipeline.Step { return []pipeline.Step{&mockPassStep{name: types.StepCI}} })
 
 			got, err := database.GetRun(run.ID)
 			if err != nil {
@@ -518,20 +516,17 @@ func TestRecoverOnStartup_ResumesParkedRun(t *testing.T) {
 		}
 		select {
 		case <-errCh:
-		// Shutdown waits for in-flight recovery cleanup. On Windows, git can
-		// hold a recovered worktree long enough that the historical three-second
-		// test cap races that deliberate drain period.
-		case <-time.After(35 * time.Second):
+		// Shutdown waits for in-flight recovery cleanup.
+		case <-time.After(waitLimit):
 			t.Error("daemon did not stop")
 		}
 	}()
 
 	// A recovered daemon binds its IPC socket only after startup recovery has
-	// rebuilt its run state. Do not race approval against that work on Windows,
-	// where the git-backed recovery path can exceed the old five-second loop.
+	// rebuilt its run state. Do not race approval against that work.
 	waitForDaemonReady(t, p)
 
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(waitLimit)
 	var lastErr error
 	for {
 		if time.Now().After(deadline) {
@@ -570,7 +565,7 @@ func TestRecoverOnStartup_ResumesParkedRun(t *testing.T) {
 	// The executor marks the run terminal before its owner goroutine performs
 	// worktree cleanup. Wait for that cleanup rather than assuming it completed
 	// in the same scheduling slice, which is especially unreliable on Windows.
-	cleanupDeadline := time.Now().Add(5 * time.Second)
+	cleanupDeadline := time.Now().Add(waitLimit)
 	for {
 		if _, err := os.Stat(worktree); os.IsNotExist(err) {
 			break
@@ -628,10 +623,8 @@ func TestRecoverOnStartup_ReconcilesHistoricalCIGateFromCurrentPRState(t *testin
 				}
 				select {
 				case <-errCh:
-				// Match RunManager.Shutdown's 30-second in-flight drain budget;
-				// recovered worktree cleanup is especially process-spawn-bound on
-				// Windows.
-				case <-time.After(35 * time.Second):
+				// Shutdown waits for in-flight recovery cleanup.
+				case <-time.After(waitLimit):
 					t.Error("daemon did not stop")
 				}
 			}()
@@ -689,7 +682,7 @@ func TestRecoverCleansUpOrphanedWorktrees(t *testing.T) {
 
 	runTestDaemon(t, p, d, func() []pipeline.Step {
 		return []pipeline.Step{&mockPassStep{name: types.StepReview}}
-	}, 3*time.Second)
+	})
 
 	// Orphaned worktree directory should be removed.
 	if _, err := os.Stat(orphanDir); !os.IsNotExist(err) {
@@ -751,7 +744,7 @@ func TestRecoverPreservesInterruptedCIMonitorWorktree(t *testing.T) {
 
 	runTestDaemon(t, p, d, func() []pipeline.Step {
 		return []pipeline.Step{&mockPassStep{name: types.StepReview}}
-	}, 3*time.Second)
+	})
 
 	recovered, err := d.GetRun(run.ID)
 	if err != nil {

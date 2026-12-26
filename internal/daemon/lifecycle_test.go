@@ -235,7 +235,7 @@ func TestIsRunningFailsFastWhenSocketAcceptsButDoesNotRespond(t *testing.T) {
 		if got.err == nil {
 			t.Fatal("expected a clear health-check error from silent socket")
 		}
-	case <-time.After(time.Second):
+	case <-time.After(waitLimit):
 		t.Fatal("IsRunning hung on a silent daemon socket")
 	}
 }

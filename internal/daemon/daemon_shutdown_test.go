@@ -4,7 +4,6 @@ import (
 	"os"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/kunchenguid/no-mistakes/internal/gatecontext"
 	"github.com/kunchenguid/no-mistakes/internal/ipc"
@@ -46,7 +45,7 @@ func TestShutdownRefusesActiveAgentPeer(t *testing.T) {
 		t.Fatalf("shutdown error = %v, want %s refusal", err, gatecontext.ErrorCode)
 	}
 	var health ipc.HealthResult
-	if err := client.CallWithTimeout(ipc.MethodHealth, &ipc.HealthParams{}, &health, time.Second); err != nil {
+	if err := client.CallWithTimeout(ipc.MethodHealth, &ipc.HealthParams{}, &health, waitLimit); err != nil {
 		t.Fatalf("daemon stopped after refused shutdown: %v", err)
 	}
 	if err := database.UpdateRunStatus(run.ID, types.RunCompleted); err != nil {

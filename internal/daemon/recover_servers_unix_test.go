@@ -39,8 +39,8 @@ func killAndWait(cmd *exec.Cmd) {
 	_, _ = cmd.Process.Wait()
 }
 
-func waitForPIDExit(pid int, timeout time.Duration) bool {
-	deadline := time.Now().Add(timeout)
+func waitForPIDExit(pid int) bool {
+	deadline := time.Now().Add(waitLimit)
 	for time.Now().Before(deadline) {
 		alive, _ := processRunning(pid)
 		if !alive {
@@ -76,7 +76,7 @@ func TestReapOrphanedServers_KillsLiveMatchingProcess(t *testing.T) {
 
 	reapOrphanedServers(p)
 
-	if !waitForPIDExit(pid, 5*time.Second) {
+	if !waitForPIDExit(pid) {
 		t.Errorf("expected pid %d to be terminated", pid)
 	}
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
@@ -248,7 +248,7 @@ func TestReapOrphanedServers_ReapsWizardOwnedRecordWhenWizardGone(t *testing.T) 
 
 	reapOrphanedServers(p)
 
-	if !waitForPIDExit(pid, 5*time.Second) {
+	if !waitForPIDExit(pid) {
 		t.Errorf("expected pid %d to be terminated", pid)
 	}
 	if _, err := os.Stat(path); !os.IsNotExist(err) {

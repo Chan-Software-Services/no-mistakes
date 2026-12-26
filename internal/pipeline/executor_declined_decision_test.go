@@ -37,7 +37,7 @@ func runGateAndRespond(t *testing.T, action types.ApprovalAction, findings strin
 
 	select {
 	case <-done:
-	case <-time.After(10 * time.Second):
+	case <-time.After(waitLimit):
 		t.Fatal("executor timed out")
 	}
 
@@ -149,19 +149,12 @@ func TestExecutor_RecoveredGateResolutionsWithoutASelectionRecordTheDecline(t *t
 			done := make(chan error, 1)
 			go func() { done <- exec.Resume(context.Background(), run, repo, t.TempDir()) }()
 
-			deadline := time.Now().Add(5 * time.Second)
-			for {
-				if err := exec.Respond(types.StepTest, tc.action, nil); err == nil {
-					break
-				}
-				if time.Now().After(deadline) {
-					t.Fatal("recovered gate never accepted the response")
-				}
-				time.Sleep(10 * time.Millisecond)
-			}
+			respondWhenOpen(t, func() error {
+				return exec.Respond(types.StepTest, tc.action, nil)
+			})
 			select {
 			case <-done:
-			case <-time.After(5 * time.Second):
+			case <-time.After(waitLimit):
 				t.Fatal("recovered executor timed out")
 			}
 
@@ -225,7 +218,7 @@ func TestExecutor_FixResolutionStillRecordsAUserSelection(t *testing.T) {
 		if err != nil {
 			t.Fatalf("execute: %v", err)
 		}
-	case <-time.After(10 * time.Second):
+	case <-time.After(waitLimit):
 		t.Fatal("executor timed out")
 	}
 

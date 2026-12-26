@@ -109,7 +109,7 @@ func TestExecutor_RecoveredGateResumerReceivesTheRunsEvidenceDir(t *testing.T) {
 
 	select {
 	case <-resumed:
-	case <-time.After(5 * time.Second):
+	case <-time.After(waitLimit):
 		t.Fatalf("the recovered gate never resumed; the resumer saw evidence dirs %q", step.evidenceDirs())
 	}
 	select {
@@ -117,7 +117,7 @@ func TestExecutor_RecoveredGateResumerReceivesTheRunsEvidenceDir(t *testing.T) {
 		if err != nil {
 			t.Fatalf("resume: %v", err)
 		}
-	case <-time.After(10 * time.Second):
+	case <-time.After(waitLimit):
 		t.Fatal("recovered executor timed out")
 	}
 

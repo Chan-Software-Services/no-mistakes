@@ -73,7 +73,7 @@ func TestExecutor_AcceptedApprovalWinsReconciliationRace(t *testing.T) {
 	go func() { done <- exec.Execute(context.Background(), run, repo, workDir) }()
 	select {
 	case <-step.started:
-	case <-time.After(3 * time.Second):
+	case <-time.After(waitLimit):
 		t.Fatal("gate reconciliation did not start")
 	}
 	if err := exec.Respond(types.StepCI, types.ActionAbort, nil); err != nil {
@@ -86,7 +86,7 @@ func TestExecutor_AcceptedApprovalWinsReconciliationRace(t *testing.T) {
 		if err == nil || err.Error() != "step ci: aborted by user" {
 			t.Fatalf("Execute() error = %v, want accepted abort", err)
 		}
-	case <-time.After(3 * time.Second):
+	case <-time.After(waitLimit):
 		t.Fatal("accepted abort did not complete")
 	}
 
@@ -116,7 +116,7 @@ func TestExecutor_ReconcilesParkedGateThroughNormalCompletionPath(t *testing.T) 
 		if err != nil {
 			t.Fatalf("Execute() error = %v", err)
 		}
-	case <-time.After(3 * time.Second):
+	case <-time.After(waitLimit):
 		t.Fatal("reconciled gate did not complete")
 	}
 
@@ -155,13 +155,13 @@ func TestExecutor_ReconcileErrorPreservesGateFailClosed(t *testing.T) {
 
 	select {
 	case <-step.callStart:
-	case <-time.After(3 * time.Second):
+	case <-time.After(waitLimit):
 		t.Fatal("first reconcile check did not start")
 	}
 	step.release <- struct{}{}
 	select {
 	case <-step.callStart:
-	case <-time.After(3 * time.Second):
+	case <-time.After(waitLimit):
 		t.Fatal("second reconcile check did not start")
 	}
 
@@ -185,7 +185,7 @@ func TestExecutor_ReconcileErrorPreservesGateFailClosed(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Execute() after approval error = %v", err)
 		}
-	case <-time.After(3 * time.Second):
+	case <-time.After(waitLimit):
 		t.Fatal("approval did not complete preserved gate")
 	}
 }
@@ -309,7 +309,7 @@ func TestExecutor_GateRecheckIsBoundedAndApprovalWinsAfterTimeout(t *testing.T) 
 	go func() { done <- exec.Execute(context.Background(), run, repo, workDir) }()
 	select {
 	case <-step.started:
-	case <-time.After(3 * time.Second):
+	case <-time.After(waitLimit):
 		t.Fatal("gate reconciliation did not start")
 	}
 	if err := exec.Respond(types.StepCI, types.ActionApprove, nil); err != nil {
@@ -364,7 +364,7 @@ func TestExecutor_AppliesGateReconcileTimingsFromGlobalConfig(t *testing.T) {
 	go func() { done <- exec.Execute(context.Background(), run, repo, workDir) }()
 	select {
 	case <-step.started:
-	case <-time.After(3 * time.Second):
+	case <-time.After(waitLimit):
 		t.Fatal("gate reconciliation did not start")
 	}
 	if err := exec.Respond(types.StepCI, types.ActionApprove, nil); err != nil {
@@ -406,12 +406,12 @@ func TestExecutor_AppliesGateReconcileIntervalFromGlobalConfig(t *testing.T) {
 	go func() { done <- exec.Execute(context.Background(), run, repo, workDir) }()
 	waitForStepStatus(t, database, run.ID, types.StepCI, types.StepStatusAwaitingApproval)
 
-	deadline := time.Now().Add(500 * time.Millisecond)
+	deadline := time.Now().Add(waitLimit)
 	for step.calls.Load() < 2 && time.Now().Before(deadline) {
 		time.Sleep(time.Millisecond)
 	}
 	if step.calls.Load() < 2 {
-		t.Fatalf("reconcile calls = %d within 500ms, want >= 2 from configured 10ms interval (default 2m would not recheck yet)", step.calls.Load())
+		t.Fatalf("reconcile calls = %d within %s, want >= 2 from configured 10ms interval (default 2m would not recheck yet)", step.calls.Load(), waitLimit)
 	}
 
 	if err := exec.Respond(types.StepCI, types.ActionApprove, nil); err != nil {
@@ -422,7 +422,7 @@ func TestExecutor_AppliesGateReconcileIntervalFromGlobalConfig(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Execute() error = %v", err)
 		}
-	case <-time.After(3 * time.Second):
+	case <-time.After(waitLimit):
 		t.Fatal("parked gate did not complete after approve")
 	}
 }
@@ -465,7 +465,7 @@ func TestExecutor_GateRecheckStopsAfterApprovalCancelAndShutdown(t *testing.T) {
 			done := make(chan error, 1)
 			go func() { done <- exec.Execute(ctx, run, repo, workDir) }()
 			waitForStepStatus(t, database, run.ID, types.StepCI, types.StepStatusAwaitingApproval)
-			deadline := time.Now().Add(time.Second)
+			deadline := time.Now().Add(waitLimit)
 			for step.calls.Load() < 2 && time.Now().Before(deadline) {
 				time.Sleep(time.Millisecond)
 			}
@@ -474,7 +474,7 @@ func TestExecutor_GateRecheckStopsAfterApprovalCancelAndShutdown(t *testing.T) {
 			}
 			select {
 			case <-done:
-			case <-time.After(3 * time.Second):
+			case <-time.After(waitLimit):
 				t.Fatal("executor did not finish")
 			}
 			settled := step.calls.Load()

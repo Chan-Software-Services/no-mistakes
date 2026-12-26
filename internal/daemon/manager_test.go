@@ -525,7 +525,7 @@ func TestPushReceivedResolvesForgeProfileIntoRunContext(t *testing.T) {
 		if resolved.gitEnv != "config:"+profileDir+" token:" {
 			t.Fatalf("git subprocess environment = %q", resolved.gitEnv)
 		}
-	case <-time.After(3 * time.Second):
+	case <-time.After(waitLimit):
 		t.Fatal("pipeline did not report its forge context")
 	}
 	if run := waitForRunTerminalState(t, d, result.RunID); run.Status != types.RunCompleted {
@@ -614,7 +614,7 @@ func TestPushReceivedKeepsConcurrentForgeProfilesIsolated(t *testing.T) {
 		select {
 		case captured := <-contexts:
 			observed[captured.repoID] = captured
-		case <-time.After(3 * time.Second):
+		case <-time.After(waitLimit):
 			t.Fatal("concurrent forge runs did not reach barrier")
 		}
 	}
@@ -662,7 +662,7 @@ func (s *notifyBlockStep) Execute(sctx *pipeline.StepContext) (*pipeline.StepOut
 
 func waitForStartedBranch(t *testing.T, started <-chan string, branch string) {
 	t.Helper()
-	timeout := time.After(3 * time.Second)
+	timeout := time.After(waitLimit)
 	for {
 		select {
 		case got := <-started:
@@ -740,7 +740,7 @@ func TestPushReceivedConcurrentDifferentBranchRunsAvoidSharedConfigLock(t *testi
 		select {
 		case b := <-started:
 			gotStarted[b] = true
-		case <-time.After(3 * time.Second):
+		case <-time.After(waitLimit):
 			t.Fatalf("a concurrent run did not start (started so far: %v)", gotStarted)
 		}
 	}
@@ -1371,7 +1371,7 @@ func TestPushReceivedTracksRunTelemetryAfterPanic(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(waitLimit)
 	for time.Now().Before(deadline) {
 		run, err := d.GetRun(result.RunID)
 		if err != nil {
@@ -1481,7 +1481,7 @@ func TestProofLaunchFallbackReturnsReusedWhenObserverClaimsDuringSetup(t *testin
 	case <-entered:
 	case err := <-done:
 		t.Fatalf("launch returned before setup: %v", err)
-	case <-time.After(10 * time.Second):
+	case <-time.After(waitLimit):
 		t.Fatal("launch did not reach setup")
 	}
 	observer, err := ipc.Dial(p.Socket())
