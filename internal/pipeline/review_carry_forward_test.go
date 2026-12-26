@@ -73,23 +73,15 @@ func TestExecutor_ReviewCarryForward_RecoverySeedsPendingVerification(t *testing
 	done := make(chan error, 1)
 	go func() { done <- exec.Resume(ctx, recoveredRun, repo, t.TempDir()) }()
 
-	deadline := time.Now().Add(5 * time.Second)
-	var respondErr error
-	for time.Now().Before(deadline) {
-		if respondErr = exec.Respond(types.StepReview, types.ActionFix, []string{"review-1"}); respondErr == nil {
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	if respondErr != nil {
-		t.Fatalf("respond to recovered review: %v", respondErr)
-	}
+	respondWhenOpen(t, func() error {
+		return exec.Respond(types.StepReview, types.ActionFix, []string{"review-1"})
+	})
 	select {
 	case err := <-done:
 		if err != nil {
 			t.Fatalf("Resume: %v", err)
 		}
-	case <-time.After(5 * time.Second):
+	case <-time.After(waitLimit):
 		cancel()
 		t.Fatal("recovered review did not complete after positive verification")
 	}
@@ -119,18 +111,10 @@ func TestExecutor_ReviewCarryForward_RecoveryPersistsRemappedSelection(t *testin
 	go func() { done <- exec.Resume(ctx, recoveredRun, repo, t.TempDir()) }()
 
 	added := []types.Finding{{ID: "user-1", Severity: types.FindingSeverityInfo, File: "new.go", Description: "new user note", Action: types.ActionNoOp}}
-	deadline := time.Now().Add(5 * time.Second)
-	var respondErr error
-	for time.Now().Before(deadline) {
-		if respondErr = exec.RespondWithOverrides(types.StepReview, types.ActionFix, []string{"review-1"}, nil, added, ""); respondErr == nil {
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	if respondErr != nil {
-		t.Fatalf("respond to recovered review: %v", respondErr)
-	}
-	deadline = time.Now().Add(5 * time.Second)
+	respondWhenOpen(t, func() error {
+		return exec.RespondWithOverrides(types.StepReview, types.ActionFix, []string{"review-1"}, nil, added, "")
+	})
+	deadline := time.Now().Add(waitLimit)
 	var rounds []*db.StepRound
 	for time.Now().Before(deadline) {
 		steps, err := database.GetStepsByRun(run.ID)
@@ -167,7 +151,7 @@ func TestExecutor_ReviewCarryForward_RecoveryPersistsRemappedSelection(t *testin
 		if err != nil {
 			t.Fatalf("Resume: %v", err)
 		}
-	case <-time.After(5 * time.Second):
+	case <-time.After(waitLimit):
 		t.Fatal("recovered review did not finish after approval")
 	}
 }
@@ -809,7 +793,7 @@ func TestExecutor_ReviewCarryForward_AnAnswerRoundSilenceKeepsAnUnrelatedFinding
 	// still on the step. The finalize turn is the one that settles the
 	// question, so its disappearance is the signal that the round landed.
 	var steps []*db.StepResult
-	deadline := time.Now().Add(20 * time.Second)
+	deadline := time.Now().Add(waitLimit)
 	for {
 		var err error
 		steps, err = database.GetStepsByRun(run.ID)
@@ -1350,7 +1334,7 @@ func TestExecutor_ReviewCarryForward_AnAnswerRoundCannotWithdrawTheOperatorsOwnF
 	}
 	// The gate is already fix_review, so the status cannot say the answer round
 	// landed; its own finding is what does.
-	deadline := time.Now().Add(20 * time.Second)
+	deadline := time.Now().Add(waitLimit)
 	for {
 		steps, err = database.GetStepsByRun(run.ID)
 		if err != nil {
@@ -1577,7 +1561,7 @@ func TestExecutor_ReviewCarryForward_AnEmptyOutstandingSetRecordsNoRetraction(t 
 // snapshot and passed vacuously.
 func waitForFindings(t *testing.T, database *db.DB, runID, marker string) []*db.StepResult {
 	t.Helper()
-	deadline := time.Now().Add(20 * time.Second)
+	deadline := time.Now().Add(waitLimit)
 	for {
 		steps, err := database.GetStepsByRun(runID)
 		if err != nil {
@@ -1598,7 +1582,7 @@ func waitForFindings(t *testing.T, database *db.DB, runID, marker string) []*db.
 // its arrival is visible.
 func waitForRounds(t *testing.T, database *db.DB, stepResultID string, want int) []*db.StepRound {
 	t.Helper()
-	deadline := time.Now().Add(20 * time.Second)
+	deadline := time.Now().Add(waitLimit)
 	for {
 		rounds, err := database.GetRoundsByStep(stepResultID)
 		if err != nil {
@@ -1637,17 +1621,9 @@ func TestExecutor_ReviewCarryForward_ARecoveredRoundInheritsNoRetractionRecord(t
 	done := make(chan error, 1)
 	go func() { done <- exec.Resume(ctx, recoveredRun, repo, t.TempDir()) }()
 
-	deadline := time.Now().Add(5 * time.Second)
-	var respondErr error
-	for time.Now().Before(deadline) {
-		if respondErr = exec.Respond(types.StepReview, types.ActionAnswer, nil); respondErr == nil {
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	if respondErr != nil {
-		t.Fatalf("respond to recovered review: %v", respondErr)
-	}
+	respondWhenOpen(t, func() error {
+		return exec.Respond(types.StepReview, types.ActionAnswer, nil)
+	})
 
 	rounds := waitForRounds(t, database, stepResult.ID, 2)
 	last := rounds[len(rounds)-1]

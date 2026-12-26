@@ -40,7 +40,7 @@ func TestExecutor_ContextCancellation(t *testing.T) {
 		if err == nil {
 			t.Fatal("expected error from cancellation, got nil")
 		}
-	case <-time.After(5 * time.Second):
+	case <-time.After(waitLimit):
 		t.Fatal("executor timed out")
 	}
 
@@ -86,7 +86,7 @@ func TestExecutor_ContextCancelCause(t *testing.T) {
 		if !strings.Contains(err.Error(), "superseded by new push") {
 			t.Errorf("expected error to contain 'superseded by new push', got %q", err)
 		}
-	case <-time.After(5 * time.Second):
+	case <-time.After(waitLimit):
 		t.Fatal("executor timed out")
 	}
 
@@ -140,7 +140,7 @@ func TestExecutor_ContextCancelCauseBetweenSteps(t *testing.T) {
 		if !strings.Contains(err.Error(), "superseded by new push") {
 			t.Errorf("expected error to contain 'superseded by new push', got %q", err)
 		}
-	case <-time.After(5 * time.Second):
+	case <-time.After(waitLimit):
 		t.Fatal("executor timed out")
 	}
 

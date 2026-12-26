@@ -39,7 +39,7 @@ func testApprovalOfParkedVerdict(t *testing.T, verdict string, exception, recove
 			final = event
 		}
 	})
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), waitLimit)
 	defer cancel()
 	done := make(chan error, 1)
 	workDir := t.TempDir()
@@ -74,22 +74,14 @@ func testApprovalOfParkedVerdict(t *testing.T, verdict string, exception, recove
 	} else {
 		go func() { done <- executor.Execute(ctx, run, repo, workDir) }()
 	}
-	var err error
-	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); {
+	respondWhenOpen(t, func() error {
 		select {
 		case err := <-done:
 			t.Fatalf("executor exited before approval: %v", err)
 		default:
 		}
-		err = executor.RespondWithOverrides(types.StepTest, types.ActionApprove, nil, nil, nil, reason)
-		if err == nil {
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	if err != nil {
-		t.Fatal(err)
-	}
+		return executor.RespondWithOverrides(types.StepTest, types.ActionApprove, nil, nil, nil, reason)
+	})
 	if err := <-done; err != nil {
 		t.Fatal(err)
 	}
@@ -167,7 +159,7 @@ func TestExecutor_UnvalidatedTestWorkRefusesApprovalUntilFixValidatesIt(t *testi
 		if err != nil {
 			t.Fatalf("executor error: %v", err)
 		}
-	case <-time.After(5 * time.Second):
+	case <-time.After(waitLimit):
 		t.Fatal("executor timed out")
 	}
 	if calls != 2 {

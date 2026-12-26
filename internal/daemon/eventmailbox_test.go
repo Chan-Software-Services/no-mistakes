@@ -41,7 +41,7 @@ func subscribeDrained(t *testing.T, m *RunManager, runID string) *Subscription {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), waitLimit)
 	defer cancel()
 	first, ok := sub.Next(ctx)
 	if !ok || first.Type != ipc.EventStreamGap {
@@ -54,7 +54,7 @@ func subscribeDrained(t *testing.T, m *RunManager, runID string) *Subscription {
 // empty mailbox.
 func drainReady(t *testing.T, sub *Subscription) []ipc.Event {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), waitLimit)
 	defer cancel()
 	var out []ipc.Event
 	for {
@@ -96,7 +96,7 @@ func TestMailbox_SubscriptionOpensWithGap(t *testing.T) {
 	}
 	defer sub.Close()
 
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), waitLimit)
 	defer cancel()
 	e, ok := sub.Next(ctx)
 	if !ok || e.Type != ipc.EventStreamGap {
@@ -178,7 +178,7 @@ func TestMailbox_TerminalCompletionCannotBeHidden(t *testing.T) {
 	terminalRev := m.StateRev("run-1")
 	m.closeSubscribers("run-1")
 
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), waitLimit)
 	defer cancel()
 	var covered bool
 	for {
@@ -305,7 +305,7 @@ func TestMailbox_GapDrainsAheadOfQueuedPayload(t *testing.T) {
 	}
 	m.broadcast(ipc.Event{Type: ipc.EventRunCompleted, RunID: "run-1"})
 
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), waitLimit)
 	defer cancel()
 	first, ok := sub.Next(ctx)
 	if !ok || first.Type != ipc.EventStreamGap {
@@ -333,7 +333,7 @@ func TestMailbox_PublisherNeverBlocksOnWedgedSubscribers(t *testing.T) {
 	}()
 	select {
 	case <-done:
-	case <-time.After(30 * time.Second):
+	case <-time.After(waitLimit):
 		t.Fatal("broadcast blocked on wedged subscribers")
 	}
 }
@@ -429,7 +429,7 @@ func TestMailbox_ReconnectConvergesAtCurrentRevision(t *testing.T) {
 	}
 	defer second.Close()
 
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), waitLimit)
 	defer cancel()
 	e, ok := second.Next(ctx)
 	if !ok || e.Type != ipc.EventStreamGap {
@@ -459,7 +459,7 @@ func TestMailbox_CancellationUnblocksWaitingReader(t *testing.T) {
 		if ok {
 			t.Fatal("cancelled Next returned an event")
 		}
-	case <-time.After(2 * time.Second):
+	case <-time.After(waitLimit):
 		t.Fatal("cancelled Next did not return")
 	}
 }
@@ -528,7 +528,7 @@ func TestMailbox_ManySimultaneousTransitionsCollapseToOneGap(t *testing.T) {
 	wg.Wait()
 	finalRev := m.StateRev("run-1")
 
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), waitLimit)
 	defer cancel()
 	first, ok := sub.Next(ctx)
 	if !ok || first.Type != ipc.EventStreamGap {

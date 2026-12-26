@@ -512,7 +512,7 @@ func TestExecutor_ParkedStepReleasesLogFileAfterCancel(t *testing.T) {
 	cancel()
 	select {
 	case <-done:
-	case <-time.After(10 * time.Second):
+	case <-time.After(waitLimit):
 		t.Fatal("executor did not return after cancel")
 	}
 	// Windows refuses unlinkat on a handle the parked executor still holds

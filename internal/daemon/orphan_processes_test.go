@@ -112,7 +112,7 @@ func TestProtectedPathRefusalRetainsWorktreeButReapsProcessesAndEvidence(t *test
 			if _, err := os.Stat(evidenceDir); !os.IsNotExist(err) {
 				t.Errorf("expired evidence of the terminal refused run survived: %v", err)
 			}
-			if !pidGoneWithin(leakedPID, 10*time.Second) {
+			if !pidGone(leakedPID) {
 				t.Errorf("orphan %d in the terminal refused run survived the startup sweep", leakedPID)
 			}
 			_, evidenceErr := os.Stat(evidenceDir)
@@ -170,7 +170,7 @@ func TestSweepOrphanRunProcessesReapsFinishedRunAndSparesActiveOne(t *testing.T)
 
 	sweepOrphanRunProcesses(d, p, sweepableWorktrees(leftoverRecordedRunWorktrees(d, p), activeRecordedRunWorktrees(d, p)))
 
-	if !pidGoneWithin(leakedPID, 10*time.Second) {
+	if !pidGone(leakedPID) {
 		t.Fatalf("orphan %d in the finished run's worktree survived the startup sweep", leakedPID)
 	}
 	if !processIsAlive(activePID) {
@@ -239,7 +239,7 @@ func TestSweepOrphanRunProcessesReachesRecordedWorktreeAndSparesUnclaimedOnes(t 
 
 	sweepOrphanRunProcesses(d, p, sweepableWorktrees(leftoverRecordedRunWorktrees(d, p), activeRecordedRunWorktrees(d, p)))
 
-	if !pidGoneWithin(leakedPID, 10*time.Second) {
+	if !pidGone(leakedPID) {
 		t.Fatalf("orphan %d in a recorded worktree the config no longer names survived the startup sweep", leakedPID)
 	}
 	if !processIsAlive(activePID) {
@@ -271,7 +271,7 @@ func TestSweepRunWorktreeProcessesReapsLeakedChildAtRunCleanup(t *testing.T) {
 
 	m.sweepRunWorktreeProcesses("repo1", "run1", finished)
 
-	if !pidGoneWithin(leakedPID, 10*time.Second) {
+	if !pidGone(leakedPID) {
 		t.Fatalf("orphan %d in the finished run's worktree survived run cleanup", leakedPID)
 	}
 	if !processIsAlive(otherPID) {
@@ -303,7 +303,7 @@ func TestSweepRunWorktreeProcessesReapsLeakedChildInTheRunsRecordedRoot(t *testi
 
 	m.sweepRunWorktreeProcesses("repo1", runID, finished)
 
-	if !pidGoneWithin(leakedPID, 10*time.Second) {
+	if !pidGone(leakedPID) {
 		t.Fatalf("orphan %d in the finished run's configured worktree survived run cleanup", leakedPID)
 	}
 	if !processIsAlive(operatorPID) {
@@ -368,7 +368,7 @@ func TestResumeRecoveredRunSweepsWorktreeProcessesBeforeRemoval(t *testing.T) {
 	})
 	m.Shutdown()
 
-	if !pidGoneWithin(leakedPID, 10*time.Second) {
+	if !pidGone(leakedPID) {
 		t.Fatalf("orphan %d in a resumed run's worktree survived its cleanup", leakedPID)
 	}
 	if !processIsAlive(operatorPID) {
@@ -402,7 +402,7 @@ func TestRemoveRunWorktreeSweepsBeforeRemoving(t *testing.T) {
 
 	NewRunManager(d, p, nil).removeRunWorktree("repo1", runID, p.RepoDir("repo1"), wtDir, "test")
 
-	if !pidGoneWithin(leakedPID, 10*time.Second) {
+	if !pidGone(leakedPID) {
 		t.Fatalf("orphan %d in the removed worktree survived removal", leakedPID)
 	}
 	if !processIsAlive(operatorPID) {
@@ -427,15 +427,21 @@ func TestRunSetupFailureSweepsTheWorktreeItRemoves(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "repo-runs")
 	configureWorktreeRoot(t, p, repo.WorkingPath, root)
 
-	// A post-checkout hook fires inside the new worktree when the daemon creates
-	// it, and leaves a process standing there whose parent exits immediately.
+	// A post-index-change hook fires inside the new worktree when the daemon
+	// fills it, and leaves a process standing there whose parent exits
+	// immediately. It plants one, however often the index is written. setsid(1)
+	// takes that process out of git's process group, which is killed when git
+	// exits, so that only the worktree sweep can reach it.
+	if _, err := exec.LookPath("setsid"); err != nil {
+		t.Skip("no setsid(1) on this host")
+	}
 	pidFile := filepath.Join(t.TempDir(), "orphan.pid")
 	gateHooks := filepath.Join(p.RepoDir("setup-failure-repo"), "hooks")
 	if err := os.MkdirAll(gateHooks, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	hook := "#!/bin/sh\nsleep 300 >/dev/null 2>&1 &\necho $! > " + pidFile + "\n"
-	if err := os.WriteFile(filepath.Join(gateHooks, "post-checkout"), []byte(hook), 0o755); err != nil {
+	hook := "#!/bin/sh\n[ -f " + pidFile + " ] && exit 0\nsetsid sleep 300 >/dev/null 2>&1 &\necho $! > " + pidFile + "\n"
+	if err := os.WriteFile(filepath.Join(gateHooks, "post-index-change"), []byte(hook), 0o755); err != nil {
 		t.Fatal(err)
 	}
 
@@ -459,43 +465,26 @@ func TestRunSetupFailureSweepsTheWorktreeItRemoves(t *testing.T) {
 		t.Fatal("push with an unparseable repo config created a run")
 	}
 
+	// The hook ran, if at all, before the push was answered: nothing to wait for.
 	leakedPID := readOrphanPID(t, pidFile)
-	if leakedPID == 0 {
-		t.Skip("post-checkout hook did not run, so no orphan was planted in the worktree")
-	}
-	if !pidGoneWithin(leakedPID, 10*time.Second) {
+	if !pidGone(leakedPID) {
 		t.Fatalf("orphan %d planted in the worktree survived the setup-failure removal", leakedPID)
 	}
 }
 
-// commitInvalidRepoConfig pushes a commit whose .no-mistakes.yaml cannot be
-// parsed, which fails run setup after the worktree has been created.
-func commitInvalidRepoConfig(t *testing.T, workDir string) string {
-	t.Helper()
-	if err := os.WriteFile(filepath.Join(workDir, ".no-mistakes.yaml"), []byte("auto_fix: [not, a, mapping\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	gitCmd(t, workDir, "add", ".no-mistakes.yaml")
-	gitCmd(t, workDir, "commit", "-m", "invalid config")
-	gitCmd(t, workDir, "push", "gate", "HEAD:refs/heads/main")
-	return gitOutput(t, workDir, "rev-parse", "HEAD")
-}
-
-// readOrphanPID waits briefly for the hook to record its background child, and
-// reports 0 when the hook never ran.
+// readOrphanPID reads the background child a hook recorded.
 func readOrphanPID(t *testing.T, pidFile string) int {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		if data, err := os.ReadFile(pidFile); err == nil {
-			if pid, err := strconv.Atoi(strings.TrimSpace(string(data))); err == nil && pid > 0 {
-				t.Cleanup(func() { _ = syscall.Kill(pid, syscall.SIGKILL) })
-				return pid
-			}
-		}
-		time.Sleep(25 * time.Millisecond)
+	data, err := os.ReadFile(pidFile)
+	if err != nil {
+		t.Fatalf("the hook planted no orphan in the worktree: %v", err)
 	}
-	return 0
+	pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
+	if err != nil || pid <= 0 {
+		t.Fatalf("the hook recorded %q, want a process ID", data)
+	}
+	t.Cleanup(func() { _ = syscall.Kill(pid, syscall.SIGKILL) })
+	return pid
 }
 
 // startOrphanInWorktree leaves a real long-lived process standing in dir whose
@@ -527,8 +516,9 @@ func processIsAlive(pid int) bool {
 	return syscall.Kill(pid, 0) == nil
 }
 
-func pidGoneWithin(pid int, window time.Duration) bool {
-	deadline := time.Now().Add(window)
+// pidGone reports whether the process exits within waitLimit.
+func pidGone(pid int) bool {
+	deadline := time.Now().Add(waitLimit)
 	for time.Now().Before(deadline) {
 		if !processIsAlive(pid) {
 			return true

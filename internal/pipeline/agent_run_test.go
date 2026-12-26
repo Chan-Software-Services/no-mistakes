@@ -104,7 +104,7 @@ func TestRunAgent_SuccessfulOutputUnchanged(t *testing.T) {
 	sctx := &StepContext{
 		Ctx:    context.Background(),
 		Agent:  ag,
-		Config: &config.Config{AgentTimeout: time.Second},
+		Config: &config.Config{AgentTimeout: waitLimit},
 	}
 
 	result, err := sctx.RunAgent(agent.RunOpts{Prompt: "work"})
@@ -670,7 +670,7 @@ func TestRunAgent_KeepsTheResultBesideTheAdaptersOwnError(t *testing.T) {
 			return &agent.Result{RefusedOutputs: refused}, adapterErr
 		},
 	}
-	sctx := &StepContext{Ctx: context.Background(), Agent: ag, Config: &config.Config{AgentTimeout: time.Second}}
+	sctx := &StepContext{Ctx: context.Background(), Agent: ag, Config: &config.Config{AgentTimeout: waitLimit}}
 
 	result, err := sctx.RunAgent(agent.RunOpts{Prompt: "work"})
 	if !errors.Is(err, adapterErr) {

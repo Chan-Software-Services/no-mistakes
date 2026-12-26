@@ -124,7 +124,7 @@ func startColdDetachedFixture(t *testing.T, gateCount int, delayedGit bool) time
 	// its post-health phase and ready summaries. Wait for that explicit log
 	// contract instead of racing the final writes after readiness.
 	var logData []byte
-	logDeadline := time.Now().Add(2 * time.Second)
+	logDeadline := time.Now().Add(waitLimit)
 	for time.Now().Before(logDeadline) {
 		logData, err = os.ReadFile(p.DaemonLog())
 		if err == nil && strings.Contains(string(logData), `msg="daemon ready"`) {

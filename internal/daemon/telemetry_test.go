@@ -60,7 +60,7 @@ func (r *telemetryRecorder) find(name, field string, want any) *recordedTelemetr
 func waitForTelemetryEvent(t *testing.T, recorder *telemetryRecorder, name, field string, want any) *recordedTelemetryEvent {
 	t.Helper()
 
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(waitLimit)
 	for time.Now().Before(deadline) {
 		if event := recorder.find(name, field, want); event != nil {
 			return event

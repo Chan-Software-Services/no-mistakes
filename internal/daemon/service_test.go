@@ -696,7 +696,7 @@ func TestStartDetachedDaemonUsesProvidedRootViaNMHome(t *testing.T) {
 		data []byte
 		err  error
 	)
-	deadline := time.Now().Add(2 * time.Second)
+	deadline := time.Now().Add(waitLimit)
 	for time.Now().Before(deadline) {
 		data, err = os.ReadFile(capturePath)
 		if err == nil {
@@ -734,7 +734,7 @@ func TestStartDetachedDaemonCleansUpChildWhenStartTimeProbeFails(t *testing.T) {
 		running, err := daemonProcessRunning(startedPID)
 		if err == nil && running {
 			_ = daemonKillPID(startedPID)
-			deadline := time.Now().Add(2 * time.Second)
+			deadline := time.Now().Add(waitLimit)
 			for time.Now().Before(deadline) {
 				running, err = daemonProcessRunning(startedPID)
 				if err == nil && !running {
@@ -756,7 +756,7 @@ func TestStartDetachedDaemonCleansUpChildWhenStartTimeProbeFails(t *testing.T) {
 		t.Fatal("expected startDetachedDaemon to spawn a child process")
 	}
 
-	deadline := time.Now().Add(2 * time.Second)
+	deadline := time.Now().Add(waitLimit)
 	for time.Now().Before(deadline) {
 		running, runErr := daemonProcessRunning(startedPID)
 		if runErr == nil && !running {

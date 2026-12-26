@@ -305,14 +305,14 @@ func liveParkedGateFixture(t *testing.T) (*RunManager, *paths.Paths, string, *pi
 	t.Cleanup(func() {
 		select {
 		case <-done:
-		case <-time.After(10 * time.Second):
+		case <-time.After(waitLimit):
 			t.Error("parked executor never finished")
 		}
 	})
 
 	select {
 	case <-step.entered:
-	case <-time.After(5 * time.Second):
+	case <-time.After(waitLimit):
 		t.Fatal("review step never ran")
 	}
 	// Wait until the gate is genuinely registered as waiting, which is what
@@ -321,7 +321,7 @@ func liveParkedGateFixture(t *testing.T) (*RunManager, *paths.Paths, string, *pi
 	// returns on a mismatch before clearing e.waiting, so this distinguishes
 	// "not waiting yet" from "waiting" without consuming the gate. A probe with
 	// the real step name would answer it.
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(waitLimit)
 	for {
 		err := exec.Respond(types.StepTest, types.ActionApprove, nil)
 		if err == nil {

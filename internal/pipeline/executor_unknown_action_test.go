@@ -58,7 +58,7 @@ func TestExecutor_RespondRefusesUnrecognizedActionAndKeepsGateParked(t *testing.
 		if err != nil {
 			t.Fatalf("executor error: %v", err)
 		}
-	case <-time.After(5 * time.Second):
+	case <-time.After(waitLimit):
 		t.Fatal("executor timed out")
 	}
 }
@@ -101,7 +101,7 @@ func TestExecutor_GateLoopFailsStepOnUnrecognizedAction(t *testing.T) {
 		if !strings.Contains(err.Error(), `unrecognized approval action "bogus"`) {
 			t.Fatalf("executor error = %q, want it to name the unrecognized action", err)
 		}
-	case <-time.After(5 * time.Second):
+	case <-time.After(waitLimit):
 		t.Fatal("executor timed out: an unrecognized action re-parked instead of failing")
 	}
 

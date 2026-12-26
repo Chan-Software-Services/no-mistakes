@@ -65,7 +65,7 @@ func TestProtectedPathRefusalRequiresDecisionAcrossRecovery(t *testing.T) {
 				cancel()
 				select {
 				case <-done:
-				case <-time.After(5 * time.Second):
+				case <-time.After(waitLimit):
 					t.Error("executor did not stop")
 				}
 			})
@@ -79,7 +79,7 @@ func TestProtectedPathRefusalRequiresDecisionAcrossRecovery(t *testing.T) {
 			}()
 			select {
 			case <-parked:
-			case <-time.After(5 * time.Second):
+			case <-time.After(waitLimit):
 				t.Fatal("refusal did not park")
 			}
 			if err := exec.Respond(step.Name(), types.ActionApprove, nil); err == nil || !strings.Contains(err.Error(), "use fix") {
