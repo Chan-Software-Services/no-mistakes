@@ -113,8 +113,9 @@ func TestExecutor_ContextCancelCauseBetweenSteps(t *testing.T) {
 		name: types.StepReview,
 		fn: func(sctx *StepContext) (*StepOutcome, error) {
 			close(started)
-			// Small delay so cancel can fire before step2 starts
-			time.Sleep(50 * time.Millisecond)
+			// Pass only once the cancel has reached the run, so it always
+			// precedes step2.
+			<-sctx.Ctx.Done()
 			return &StepOutcome{ExitCode: 0}, nil
 		},
 	}

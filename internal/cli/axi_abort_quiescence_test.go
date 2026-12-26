@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -244,6 +245,12 @@ func TestAxiAbortByRunIDRefusesSuccessWhileTerminalQuiescenceUnconfirmed(t *test
 	})
 }
 
+// stalledReadGiveUp is when the stalled status read answers after all, so that a
+// read nothing bounds takes the answer and abort reports success. It is under
+// the 10 seconds abort waits in production and the 30 seconds an ipc call
+// defaults to, so a read bounded by either of those takes the answer too.
+const stalledReadGiveUp = 8 * time.Second
+
 func TestAxiAbortStatusReadStallRespectsBoundedWait(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -254,20 +261,25 @@ func TestAxiAbortStatusReadStallRespectsBoundedWait(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			newAbortQuiescenceFixture(t, func(ctx context.Context, _ int) (*ipc.RunInfo, error) {
-				<-ctx.Done()
-				return nil, ctx.Err()
+				select {
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				case <-time.After(stalledReadGiveUp):
+					return &ipc.RunInfo{ID: "run-quiesce", Branch: "feature/abort", Status: types.RunCancelled}, nil
+				}
 			})
-			started := time.Now()
+			// A wait that runs out before its first read gives another reason,
+			// so give a busy machine longer than the fixture does to get there.
+			// The fixture's cleanup restores the original bound.
+			abortStateWaitTimeout = 2 * time.Second
 			out, err := executeCmd(tc.args...)
 			t.Logf("%s stalled-status-read CLI output:\n%s", tc.name, out)
 			if err == nil {
 				t.Fatalf("abort with a stalled status read must exit nonzero:\n%s", out)
 			}
-			if elapsed := time.Since(started); elapsed > time.Second {
-				t.Fatalf("stalled status read exceeded bounded wait: %s\n%s", elapsed, out)
-			}
 			assertUnconfirmedAbortOutput(t, tc.name, out)
-			if !strings.Contains(out, "in-flight run state read did not complete") {
+			reason := fmt.Sprintf("in-flight run state read did not complete within the bounded %s wait", abortStateWaitTimeout)
+			if !strings.Contains(out, reason) {
 				t.Errorf("stalled status read omitted precise timeout reason:\n%s", out)
 			}
 		})
