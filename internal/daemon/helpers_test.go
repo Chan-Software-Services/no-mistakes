@@ -27,6 +27,11 @@ import (
 // enough that a slow machine alone does not fail one.
 const waitLimit = 60 * time.Second
 
+// shutdownLimit bounds a test's wait for a daemon to stop. RunManager.Shutdown
+// waits 30 seconds for its runs and then lets the daemon stop with them still
+// going, so only a shorter limit fails on a run that ignores shutdown.
+const shutdownLimit = 25 * time.Second
+
 func TestMain(m *testing.M) {
 	// A parent git's repository variables are dropped first, before any helper
 	// mode below, since the daemon tests build repositories with git and the
@@ -49,7 +54,9 @@ func TestMain(m *testing.M) {
 	case "exit":
 		os.Exit(23)
 	case "block":
-		time.Sleep(30 * time.Second)
+		// Longer than waitLimit, so a test that waits for this process to be
+		// killed does not see it end by itself.
+		time.Sleep(300 * time.Second)
 		os.Exit(0)
 	case "daemon":
 		if err := Run(); err != nil {
@@ -190,8 +197,8 @@ func runTestDaemon(t *testing.T, p *paths.Paths, d *db.DB, sf StepFactory) {
 		}
 		select {
 		case <-stopped:
-		case <-time.After(waitLimit):
-			t.Errorf("daemon did not stop within %s", waitLimit)
+		case <-time.After(shutdownLimit):
+			t.Errorf("daemon did not stop within %s", shutdownLimit)
 		}
 	})
 
@@ -643,9 +650,7 @@ func shutdownTestDaemonAndWaitForCleanup(t *testing.T, p *paths.Paths) {
 	}
 	client.Close()
 
-	// Shutdown waits up to 30 seconds for worktree removal before the socket
-	// disappears.
-	deadline := time.Now().Add(waitLimit)
+	deadline := time.Now().Add(shutdownLimit)
 	for time.Now().Before(deadline) {
 		if _, err := os.Stat(p.Socket()); os.IsNotExist(err) {
 			return
@@ -654,5 +659,5 @@ func shutdownTestDaemonAndWaitForCleanup(t *testing.T, p *paths.Paths) {
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	t.Fatalf("daemon did not finish cleanup within %s", waitLimit)
+	t.Fatalf("daemon did not finish cleanup within %s", shutdownLimit)
 }

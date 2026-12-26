@@ -145,7 +145,7 @@ func TestProtectedPathRefusalSurvivesShutdownCleanup(t *testing.T) {
 		t.Fatal(err)
 	}
 	client.Close()
-	deadline = time.Now().Add(waitLimit)
+	deadline = time.Now().Add(shutdownLimit)
 	for {
 		if _, err := os.Stat(p.Socket()); os.IsNotExist(err) {
 			break

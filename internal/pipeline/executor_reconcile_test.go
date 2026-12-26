@@ -469,6 +469,9 @@ func TestExecutor_GateRecheckStopsAfterApprovalCancelAndShutdown(t *testing.T) {
 			for step.calls.Load() < 2 && time.Now().Before(deadline) {
 				time.Sleep(time.Millisecond)
 			}
+			if calls := step.calls.Load(); calls < 2 {
+				t.Fatalf("reconcile calls = %d within %s, want >= 2 before the gate is finished", calls, waitLimit)
+			}
 			if err := tt.finish(exec, cancel); err != nil {
 				t.Fatal(err)
 			}

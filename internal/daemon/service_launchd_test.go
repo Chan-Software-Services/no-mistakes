@@ -162,7 +162,7 @@ func TestStartLaunchAgentRetriesBootstrapOnEPROGRESS(t *testing.T) {
 	oldInterval := launchctlBootstrapRetryInterval
 	oldTimeout := launchctlBootstrapRetryTimeout
 	launchctlBootstrapRetryInterval = time.Millisecond
-	launchctlBootstrapRetryTimeout = 200 * time.Millisecond
+	launchctlBootstrapRetryTimeout = waitLimit
 	defer func() {
 		launchctlBootstrapRetryInterval = oldInterval
 		launchctlBootstrapRetryTimeout = oldTimeout

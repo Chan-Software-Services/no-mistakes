@@ -14,16 +14,17 @@ import (
 	"github.com/kunchenguid/no-mistakes/internal/paths"
 )
 
-// spawnSleepProcess launches `sleep 30` in its own process group so that a
-// reap test that kills the pgroup can't take out the go test runner. The
-// returned *exec.Cmd lets the caller clean up with killAndWait.
+// spawnSleepProcess launches `sleep 300` in its own process group so that a
+// reap test that kills the pgroup can't take out the go test runner. The sleep
+// outlives waitLimit, so it does not end by itself while a test waits for its
+// exit. The returned *exec.Cmd lets the caller clean up with killAndWait.
 func spawnSleepProcess(t *testing.T) (*exec.Cmd, int) {
 	t.Helper()
 	bin, err := exec.LookPath("sleep")
 	if err != nil {
 		t.Skip("sleep not available")
 	}
-	cmd := exec.Command(bin, "30")
+	cmd := exec.Command(bin, "300")
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	if err := cmd.Start(); err != nil {
 		t.Fatalf("start sleep: %v", err)
