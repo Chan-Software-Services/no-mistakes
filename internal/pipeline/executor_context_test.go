@@ -11,7 +11,7 @@ import (
 )
 
 // awaitStepStart returns once the step that closes started is running, so the
-// cancel that follows lands inside it and not on the check between steps.
+// cancel that follows lands inside it.
 func awaitStepStart(t *testing.T, started <-chan struct{}, done <-chan error) {
 	t.Helper()
 	select {
@@ -144,7 +144,7 @@ func TestExecutor_ContextCancelCauseBetweenSteps(t *testing.T) {
 		done <- exec.Execute(ctx, run, repo, workDir)
 	}()
 
-	<-started
+	awaitStepStart(t, started, done)
 	cancel(cancelReason)
 
 	select {
