@@ -10,14 +10,29 @@ import (
 	"github.com/kunchenguid/no-mistakes/internal/types"
 )
 
+// awaitStepStart returns once the step that closes started is running, so the
+// cancel that follows lands inside it and not on the check between steps.
+func awaitStepStart(t *testing.T, started <-chan struct{}, done <-chan error) {
+	t.Helper()
+	select {
+	case <-started:
+	case err := <-done:
+		t.Fatalf("executor returned before the step started: %v", err)
+	case <-time.After(waitLimit):
+		t.Fatal("the step did not start")
+	}
+}
+
 func TestExecutor_ContextCancellation(t *testing.T) {
 	database, p, run, repo := setupTest(t)
 	workDir := t.TempDir()
 
 	// Step that blocks until context is cancelled
+	started := make(chan struct{})
 	step := &adaptiveCallStep{
 		name: types.StepReview,
 		fn: func(sctx *StepContext) (*StepOutcome, error) {
+			close(started)
 			<-sctx.Ctx.Done()
 			return nil, sctx.Ctx.Err()
 		},
@@ -31,8 +46,7 @@ func TestExecutor_ContextCancellation(t *testing.T) {
 		done <- exec.Execute(ctx, run, repo, workDir)
 	}()
 
-	// Give executor time to start
-	time.Sleep(50 * time.Millisecond)
+	awaitStepStart(t, started, done)
 	cancel()
 
 	select {
@@ -55,11 +69,12 @@ func TestExecutor_ContextCancelCause(t *testing.T) {
 	workDir := t.TempDir()
 
 	// Two steps: first passes, second blocks until context is cancelled.
-	// This tests that the cause propagates even when detected between steps.
 	step1 := newPassStep(types.StepReview)
+	started := make(chan struct{})
 	step2 := &adaptiveCallStep{
 		name: types.StepTest,
 		fn: func(sctx *StepContext) (*StepOutcome, error) {
+			close(started)
 			<-sctx.Ctx.Done()
 			return nil, context.Cause(sctx.Ctx)
 		},
@@ -74,8 +89,7 @@ func TestExecutor_ContextCancelCause(t *testing.T) {
 		done <- exec.Execute(ctx, run, repo, workDir)
 	}()
 
-	// Give executor time to start step2
-	time.Sleep(50 * time.Millisecond)
+	awaitStepStart(t, started, done)
 	cancel(cancelReason)
 
 	select {
