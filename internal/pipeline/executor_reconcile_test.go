@@ -16,15 +16,17 @@ import (
 )
 
 type reconcilingApprovalStep struct {
-	name      types.StepName
-	resolved  atomic.Bool
-	calls     atomic.Int64
-	err       atomic.Pointer[error]
-	block     bool
-	started   chan struct{}
-	callStart chan int64
-	release   chan struct{}
-	startOnce atomic.Bool
+	name     types.StepName
+	resolved atomic.Bool
+	calls    atomic.Int64
+	err      atomic.Pointer[error]
+	block    bool
+	// blockFirst holds only the first check until its context ends.
+	blockFirst bool
+	started    chan struct{}
+	callStart  chan int64
+	release    chan struct{}
+	startOnce  atomic.Bool
 }
 
 func (s *reconcilingApprovalStep) Name() types.StepName { return s.name }
@@ -47,7 +49,7 @@ func (s *reconcilingApprovalStep) ReconcileApprovalGate(sctx *StepContext) (bool
 	if s.release != nil {
 		<-s.release
 	}
-	if s.block {
+	if s.block || (s.blockFirst && call == 1) {
 		<-sctx.Ctx.Done()
 		return false, sctx.Ctx.Err()
 	}
@@ -187,6 +189,30 @@ func TestExecutor_ReconcileErrorPreservesGateFailClosed(t *testing.T) {
 		}
 	case <-time.After(waitLimit):
 		t.Fatal("approval did not complete preserved gate")
+	}
+}
+
+func TestExecutor_TimedOutReconcileIsAskedAgainAndDecidesTheGate(t *testing.T) {
+	database, p, run, repo := setupTest(t)
+	step := &reconcilingApprovalStep{name: types.StepCI, blockFirst: true}
+	step.resolved.Store(true)
+	exec := NewExecutor(database, p, nil, nil, []Step{step}, nil)
+	exec.SetGateReconcileTimings(10*time.Millisecond, 25*time.Millisecond)
+
+	ctx, cancel := context.WithTimeout(context.Background(), waitLimit)
+	defer cancel()
+	if err := exec.Execute(ctx, run, repo, t.TempDir()); err != nil {
+		t.Fatalf("Execute() error = %v", err)
+	}
+	if calls := step.calls.Load(); calls != 2 {
+		t.Fatalf("reconcile calls = %d, want the timed-out one and the one that resolved", calls)
+	}
+	got, err := database.GetRun(run.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Status != types.RunCompleted || got.AwaitingAgentSince != nil {
+		t.Fatalf("run after reconciliation = status %s awaiting %v", got.Status, got.AwaitingAgentSince)
 	}
 }
 

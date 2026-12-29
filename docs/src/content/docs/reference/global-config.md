@@ -729,6 +729,7 @@ Accepts any positive Go `time.ParseDuration` string. Global-only: there is no ma
 ### gate_reconcile_timeout
 
 Maximum wall time one parked approval-gate reconcile attempt may spend before the attempt stops, the gate stays parked, and the next interval wait begins. Covers host probes such as `gh auth status` that can hang without returning.
+An attempt whose time runs out while it is checking the branch head is not taken for a rewritten head: the gate stays parked and the run goes on.
 
 |         |                        |
 | ------- | ---------------------- |

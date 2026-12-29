@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 )
 
 // Logging and stateful PR readback consume the same command stdin, not two
@@ -56,6 +57,8 @@ func handleFakeCLI(mode string) {
 		fakeGitMoveHeadPassthroughHandler(args)
 	case "git-intervening-push-passthrough":
 		fakeGitInterveningPushPassthroughHandler(args)
+	case "git-hang-passthrough":
+		fakeGitHangPassthroughHandler(args)
 	case "git-reset-after-commit-passthrough":
 		fakeGitResetAfterCommitPassthroughHandler(args)
 	case "git-require-noninteractive-env":
@@ -279,6 +282,23 @@ func fakeGitSubcommand(args []string) string {
 		}
 	}
 	return ""
+}
+
+// fakeGitHangPassthroughHandler forwards every git invocation to the real binary
+// except the FAKE_CLI_GIT_HANG subcommand, which writes FAKE_CLI_GIT_HANG_MARKER
+// and then stays for a minute unless its caller kills it first. It models a git
+// call that is still running when the caller's context ends.
+func fakeGitHangPassthroughHandler(args []string) {
+	if fakeGitSubcommand(args) != os.Getenv("FAKE_CLI_GIT_HANG") {
+		fakeGitForward(args, os.Getenv("FAKE_CLI_REAL_GIT"))
+		return
+	}
+	if err := os.WriteFile(os.Getenv("FAKE_CLI_GIT_HANG_MARKER"), nil, 0o644); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	time.Sleep(time.Minute)
+	os.Exit(1)
 }
 
 // fakeGitResetAfterCommitPassthroughHandler forwards every git invocation to the
