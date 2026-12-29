@@ -1,11 +1,14 @@
 package steps
 
 import (
+	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/kunchenguid/no-mistakes/internal/config"
 	"github.com/kunchenguid/no-mistakes/internal/git"
@@ -323,6 +326,69 @@ func TestCIGateReconciliationRefusesHeadClobberAtEntry(t *testing.T) {
 	}
 	if sctx.Run.HeadSHA != reviewedHead {
 		t.Fatalf("CI gate reconciliation changed recorded reviewed head: got %s, want %s", sctx.Run.HeadSHA, reviewedHead)
+	}
+}
+
+// A git call that dies with its context says nothing about the head, so it must
+// not be read as a rewrite: the re-check returns the context's error, not a
+// fatal one.
+func TestCIGateReconciliationKeepsTheGateWhenItsContextEndsDuringAGitCall(t *testing.T) {
+	for _, gitCall := range []string{"rev-parse", "merge-base"} {
+		t.Run(gitCall, func(t *testing.T) {
+			dir, baseSHA, recordedHead := setupGitRepo(t)
+			// A head the pipeline legitimately moved forward, so the check goes
+			// on to its ancestry call.
+			gitCmd(t, dir, "commit", "--allow-empty", "-m", "pipeline fix")
+			sctx := newTestContext(t, &mockAgent{name: "codex"}, dir, baseSHA, recordedHead, config.Commands{})
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			sctx.Ctx = ctx
+
+			binDir := fakeCLIBinDir(t)
+			linkTestBinary(t, binDir, "git")
+			marker := filepath.Join(t.TempDir(), "git-is-running")
+			t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+			t.Setenv("FAKE_CLI_MODE", "git-hang-passthrough")
+			t.Setenv("FAKE_CLI_REAL_GIT", testGitExecutable)
+			t.Setenv("FAKE_CLI_GIT_HANG", gitCall)
+			t.Setenv("FAKE_CLI_GIT_HANG_MARKER", marker)
+
+			type outcome struct {
+				reconciled bool
+				err        error
+			}
+			done := make(chan outcome, 1)
+			go func() {
+				reconciled, err := (&CIStep{}).ReconcileApprovalGate(sctx)
+				done <- outcome{reconciled, err}
+			}()
+			deadline := time.Now().Add(30 * time.Second)
+			for {
+				if _, err := os.Stat(marker); err == nil {
+					break
+				}
+				select {
+				case got := <-done:
+					t.Fatalf("reconciliation returned before git %s ran: reconciled=%v err=%v", gitCall, got.reconciled, got.err)
+				case <-time.After(10 * time.Millisecond):
+				}
+				if time.Now().After(deadline) {
+					t.Fatalf("git %s never ran", gitCall)
+				}
+			}
+			cancel()
+			got := <-done
+
+			if errors.Is(got.err, pipeline.ErrFatalGateReconciliation) || strings.Contains(fmt.Sprint(got.err), "not a descendant") {
+				t.Fatalf("an ended context was read as a rewritten head: %v", got.err)
+			}
+			if !errors.Is(got.err, context.Canceled) {
+				t.Fatalf("reconciliation error = %v, want the context's", got.err)
+			}
+			if got.reconciled {
+				t.Fatal("reconciliation reported the gate resolved")
+			}
+		})
 	}
 }
 

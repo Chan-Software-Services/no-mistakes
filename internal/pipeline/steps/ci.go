@@ -109,6 +109,12 @@ func (s *CIStep) Name() types.StepName { return types.StepCI }
 // parked so reconciliation never guesses success.
 func (s *CIStep) ReconcileApprovalGate(sctx *pipeline.StepContext) (bool, error) {
 	if err := assertPipelineHeadContinuity(sctx, s.Name()); err != nil {
+		// A check cut off by its context learned nothing about the head, so it
+		// is not fatal: the gate stays parked for a later re-check, unless the
+		// run itself was cancelled.
+		if sctx.Ctx.Err() != nil {
+			return false, err
+		}
 		return false, fmt.Errorf("%w: %w", pipeline.ErrFatalGateReconciliation, err)
 	}
 	if err := sctx.Ctx.Err(); err != nil {

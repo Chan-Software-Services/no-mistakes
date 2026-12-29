@@ -208,9 +208,10 @@ func normalizeReviewedPath(value string) string {
 // to a divergent commit that lacked it, and the document step committed on the
 // clobber and shipped it. A forward-only agent commit (git rebase --continue,
 // etc.) keeps the recorded head as an ancestor and is allowed; a divergent
-// (sibling) reset or a backward reset both trip this guard. On any failure the
-// step and the whole run abort (executor.failRun) before doing more work -
-// nothing is committed or shipped.
+// (sibling) reset or a backward reset both trip this guard. A step that fails it
+// at entry does no work, and a later failure leaves the recorded head where it
+// was. A git call that failed because sctx.Ctx ended says nothing about the
+// head: the error then wraps the context's instead of reporting a rewrite.
 func assertPipelineHeadContinuity(sctx *pipeline.StepContext, stepName types.StepName) error {
 	recorded := strings.TrimSpace(sctx.Run.HeadSHA)
 	if recorded == "" {
@@ -227,6 +228,9 @@ func assertPipelineHeadContinuity(sctx *pipeline.StepContext, stepName types.Ste
 	// live HEAD (a legitimate forward move). A non-ancestor result OR any git error
 	// (e.g. an unknown recorded object) aborts rather than proceeds.
 	if _, err := git.Run(sctx.Ctx, sctx.WorkDir, "merge-base", "--is-ancestor", recorded, currentHead); err != nil {
+		if sctx.Ctx.Err() != nil {
+			return fmt.Errorf("check head before %s step: %w", stepName, err)
+		}
 		return fmt.Errorf("refusing to run %s step: worktree HEAD %s is not a descendant of the pipeline's recorded head %s; "+
 			"the reviewed change was rewritten out-of-band and would be lost - aborting to protect it",
 			stepName, currentHead, recorded)
