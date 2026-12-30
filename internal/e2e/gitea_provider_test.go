@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kunchenguid/no-mistakes/internal/git"
 	"github.com/kunchenguid/no-mistakes/internal/types"
 )
 
@@ -31,6 +32,7 @@ func TestGiteaProviderJourney(t *testing.T) {
 	if out, err := h.Run("init"); err != nil {
 		t.Fatalf("init: %v\n%s", err, out)
 	}
+	assertGateKeepsReftable(t, h, "after init")
 
 	h.CommitChange(branchName, "gitea.txt", "gitea provider e2e\n", "add gitea provider e2e file")
 	h.PushToGate(branchName)
@@ -42,6 +44,7 @@ func TestGiteaProviderJourney(t *testing.T) {
 	if run.PRURL == nil || !strings.HasPrefix(*run.PRURL, "http://"+giteaHost+"/"+giteaRepoSlug+"/pulls/") {
 		t.Fatalf("PR URL = %v, want a Gitea pull URL under %s/%s", run.PRURL, giteaHost, giteaRepoSlug)
 	}
+	assertGateKeepsReftable(t, h, "after the run reached its PR")
 
 	invocations := readTeaStubInvocations(t, teaLog)
 	if len(invocations) == 0 {
@@ -75,6 +78,25 @@ func TestGiteaProviderJourney(t *testing.T) {
 	}
 	if sawWrongLogin {
 		t.Fatalf("a tea invocation targeted the wrong login: %+v", invocations)
+	}
+}
+
+// assertGateKeepsReftable checks that the gate of h's repository keeps its refs
+// as reftable, where the installed git makes such a gate.
+func assertGateKeepsReftable(t *testing.T, h *Harness, when string) {
+	t.Helper()
+	if !git.ReftableSupported(t.Context()) {
+		return
+	}
+	gateDir := filepath.Join(h.NMHome, "repos", h.repoID()+".git")
+	out, err := h.runGit(t.Context(), gateDir, "rev-parse", "--show-ref-format")
+	if err != nil {
+		t.Fatalf("gate ref format %s: %v\n%s", when, err, out)
+	}
+	format := strings.TrimSpace(string(out))
+	t.Logf("gate ref format %s: %s", when, format)
+	if format != "reftable" {
+		t.Fatalf("gate ref format %s = %q, want reftable", when, format)
 	}
 }
 

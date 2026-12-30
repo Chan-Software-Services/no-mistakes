@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -203,10 +204,51 @@ func isBareGitDir(dir string) bool {
 	return err == nil && fi.IsDir()
 }
 
-// InitBare creates a new bare git repository at the given path.
+// InitBare creates a new bare git repository at the given path, or runs
+// `git init` over the one that is there, which keeps its ref format
+// (initRefFormatOption).
 func InitBare(ctx context.Context, path string) error {
-	cmd := exec.CommandContext(ctx, "git", "init", "--bare", path)
-	cmd.Env = nonInteractiveEnvForContext(ctx, "")
+	return InitBareWith(ctx, path, nil)
+}
+
+// InitBareWith is InitBare that also runs configure, when it has one, before it
+// gives up the ref lock of a repository that was already there (ShareGateRefs),
+// so what configure writes is not lost to a copy of the repository made before.
+func InitBareWith(ctx context.Context, path string, configure func() error) error {
+	if info, err := os.Stat(path); err == nil && info.IsDir() {
+		unlock, err := ShareGateRefs(ctx, path)
+		if err != nil {
+			return err
+		}
+		defer unlock()
+		if _, err := RepairRefFormat(ctx, path); err != nil {
+			return fmt.Errorf("repair the ref format: %w", err)
+		}
+	}
+	if err := initBare(ctx, path); err != nil {
+		return err
+	}
+	if configure != nil {
+		return configure()
+	}
+	return nil
+}
+
+// initBare runs `git init --bare` on path, naming the ref format.
+func initBare(ctx context.Context, path string) error {
+	option, err := initRefFormatOption(ctx, path)
+	if err != nil {
+		return err
+	}
+	args := []string{"init", "--bare"}
+	if option != "" {
+		args = append(args, option)
+	}
+	cmd := exec.CommandContext(ctx, "git", append(args, path)...)
+	// GIT_REFERENCE_BACKEND would take precedence over the format named here.
+	cmd.Env = slices.DeleteFunc(nonInteractiveEnvForContext(ctx, ""), func(entry string) bool {
+		return strings.HasPrefix(entry, "GIT_REFERENCE_BACKEND=")
+	})
 	winproc.Harden(cmd)
 	out, err := cmd.CombinedOutput()
 	if err != nil {

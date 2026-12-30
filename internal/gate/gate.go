@@ -192,10 +192,30 @@ func validateForkRouting(ctx context.Context, upstreamURL, forkURL string) error
 // the working repo to the gate and the gate to its upstream. Every step is
 // idempotent so this doubles as the repair path for re-running init.
 func provisionGate(ctx context.Context, bareDir, absRoot, upstreamURL, reposDir string, refresh bool) error {
-	// Create the bare repo. git init --bare is a no-op on an existing one.
-	if err := git.InitBare(ctx, bareDir); err != nil {
-		return fmt.Errorf("create bare repo: %w", err)
+	// Create the bare repo and configure it under one hold of the gate's ref
+	// lock. git init --bare keeps an existing one.
+	created := false
+	err := git.InitBareWith(ctx, bareDir, func() error {
+		created = true
+		return configureGate(ctx, bareDir, upstreamURL)
+	})
+	if err != nil {
+		if !created {
+			return fmt.Errorf("create bare repo: %w", err)
+		}
+		return err
 	}
+
+	if err := ensureWorkingRemote(ctx, absRoot, bareDir, reposDir, refresh); err != nil {
+		return fmt.Errorf("add remote: %w", err)
+	}
+
+	return nil
+}
+
+// configureGate applies the gate's own settings to the bare repo: push options,
+// hooks, hook-path isolation, and the origin remote.
+func configureGate(ctx context.Context, bareDir, upstreamURL string) error {
 	if _, err := git.RunBare(ctx, bareDir, "config", "receive.advertisePushOptions", "true"); err != nil {
 		return fmt.Errorf("enable push options: %w", err)
 	}
@@ -221,10 +241,6 @@ func provisionGate(ctx context.Context, bareDir, absRoot, upstreamURL, reposDir 
 	// context from detached worktrees created from the gate.
 	if err := git.EnsureRemote(ctx, bareDir, "origin", upstreamURL); err != nil {
 		return fmt.Errorf("add gate origin remote: %w", err)
-	}
-
-	if err := ensureWorkingRemote(ctx, absRoot, bareDir, reposDir, refresh); err != nil {
-		return fmt.Errorf("add remote: %w", err)
 	}
 
 	return nil

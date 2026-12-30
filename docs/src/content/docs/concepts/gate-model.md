@@ -93,6 +93,14 @@ instead of relying on working-directory discovery, so hardened environments
 that set `safe.bareRepository=explicit` (common in agent harnesses and CI)
 work unchanged.
 
+The gate keeps its refs in Git's reftable format.
+It keeps them as files on Git before 2.48 and on Windows.
+`init` on an existing gate keeps the format the gate has.
+
+A program that opens the repository by itself or by a library, instead of running `git`, reads a reftable gate only if it knows reftable.
+That goes for a project's tool, an agent, or a client that uses the gate's path.
+So does another Git than the gate's when it is older than 2.45: a client's Git that serves its own push by the gate's path, or one that a project command brings.
+
 ### Private mirror reconciliation
 
 The gate branch can hold a head the next ordinary push does not descend from: an operator's own rewrite, a rebase an older binary published, or a base merge the pipeline published after which the operator merged the same base by hand.
@@ -156,6 +164,17 @@ CLI would need to stay attached to every run.
 
 The worktree is where `no-mistakes` can safely merge a moved base, run commands, let the
 agent edit files, and commit fixes. Your day-to-day working tree stays clean.
+
+## Changes that need no setting
+
+These hold for every installation, and no setting turns them off.
+
+1. A program that opens the repository by itself or by a library, instead of running `git`, works only if it knows reftable.
+   That goes for a project's own tool and for a real agent in a run's worktree, and for a client that fetches from the gate or pushes to it by its path.
+2. A Git older than 2.45 cannot read a reftable gate; it stops with an error about the repository extension `refstorage`.
+   No-mistakes checks only the Git it runs itself, so this meets a client whose own older Git serves its push or fetch by the gate's path, and a project command that brings its own Git.
+3. An older no-mistakes binary that runs `init` on a reftable gate hides its refs until the newer version's `init` or daemon start repairs it.
+   The repair drops the refs that the older binary wrote in between; that is no branch, since it cannot write one there.
 
 ## Component overview
 
