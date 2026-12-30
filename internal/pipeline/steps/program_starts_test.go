@@ -219,16 +219,25 @@ func programStartUses(t *testing.T, file string, src []byte) map[programStart][]
 	return uses
 }
 
-// unlistedStarts names each use of a way to start a program that stands in no
-// listed function.
+// shellRunner is the only function that may use
+// runShellCommandWithProcessEnv, which starts a command with whatever
+// launcher.Run it is given: listing a function for a start of its own does not
+// allow it this one.
+var shellRunner = programStart{"pipeline/steps/common_exec.go", "runStepShellCommand"}
+
+// unlistedStarts names each use of a way to start a program that stands in a
+// function not allowed it.
 func unlistedStarts(uses map[programStart][]string) []string {
 	var found []string
 	for at, what := range uses {
-		if slices.Contains(listedStarts, at) {
-			continue
-		}
 		for _, use := range what {
-			found = append(found, at.file+": "+at.function+" uses "+use)
+			allowed := slices.Contains(listedStarts, at)
+			if use == "runShellCommandWithProcessEnv" {
+				allowed = at == shellRunner
+			}
+			if !allowed {
+				found = append(found, at.file+": "+at.function+" uses "+use)
+			}
 		}
 	}
 	slices.Sort(found)
@@ -306,6 +315,23 @@ func skipTheLauncher(ctx context.Context) {
 }
 `,
 			want: "pipeline/steps/planted.go: skipTheLauncher uses runShellCommandWithProcessEnv",
+		},
+		{
+			name: "a shell command run without the launcher by a function listed for another start",
+			file: "pipeline/steps/host.go",
+			src: `package steps
+
+import (
+	"context"
+
+	"github.com/kunchenguid/no-mistakes/internal/launcher"
+)
+
+func buildHost(ctx context.Context) {
+	runShellCommandWithProcessEnv(ctx, ".", nil, launcher.Run{}, "true")
+}
+`,
+			want: "pipeline/steps/host.go: buildHost uses runShellCommandWithProcessEnv",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

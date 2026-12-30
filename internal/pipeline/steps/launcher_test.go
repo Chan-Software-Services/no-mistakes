@@ -248,9 +248,20 @@ func TestProviderCLIsDoNotStartThroughTheLauncher(t *testing.T) {
 		"GH_TOKEN=planted-token",
 		"AZURE_CONFIG_DIR=/planted/azure",
 	}
-	for _, provider := range []scm.Provider{scm.ProviderGitHub, scm.ProviderAzureDevOps} {
-		if !stepAuthConfigured(sctx, provider) {
-			t.Fatalf("%s auth check did not run", provider)
+	for _, host := range []struct {
+		provider scm.Provider
+		upstream string
+	}{
+		{scm.ProviderGitHub, "https://github.com/owner/repo.git"},
+		{scm.ProviderAzureDevOps, "https://dev.azure.com/org/project/_git/repo"},
+	} {
+		sctx.Repo.UpstreamURL = host.upstream
+		built, reason := buildHost(sctx, host.provider)
+		if built == nil {
+			t.Fatalf("%s host: %s", host.provider, reason)
+		}
+		if err := built.Available(sctx.Ctx); err != nil {
+			t.Fatalf("%s host: %v", host.provider, err)
 		}
 	}
 
@@ -258,7 +269,8 @@ func TestProviderCLIsDoNotStartThroughTheLauncher(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := "gh planted-token /planted/azure\naz planted-token /planted/azure\n"
+	// Azure DevOps asks twice: for its extension, then for the login.
+	want := "gh planted-token /planted/azure\n" + strings.Repeat("az planted-token /planted/azure\n", 2)
 	if string(data) != want {
 		t.Errorf("CLI starts = %q, want %q", data, want)
 	}
