@@ -54,6 +54,10 @@ func TestMain(m *testing.M) {
 		time.Sleep(500 * time.Millisecond)
 		os.Exit(0)
 	case "exit":
+		if path := os.Getenv("NM_TEST_EXIT_TIME_FILE"); path != "" {
+			// Last before the exit, so a test can time the wait from it.
+			_ = os.WriteFile(path, []byte(time.Now().Format(time.RFC3339Nano)), 0o644)
+		}
 		os.Exit(23)
 	case "block":
 		// Longer than waitLimit, so a test that waits for this process to be
