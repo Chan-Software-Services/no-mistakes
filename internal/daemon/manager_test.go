@@ -1300,7 +1300,8 @@ func TestPushReceivedReturnsBeforeIntentSummarization(t *testing.T) {
 	defer client.Close()
 
 	// PushReceived must answer while the agent cannot: the stand-in holds any
-	// call to it until released, so a start that ran it inline does not answer.
+	// call to it until released, or for about two minutes, so a start that ran it
+	// inline does not answer within waitLimit.
 	var result ipc.PushReceivedResult
 	if err := client.CallWithTimeout(ipc.MethodPushReceived, &ipc.PushReceivedParams{
 		Gate: p.RepoDir("intent-start-run-repo"),
