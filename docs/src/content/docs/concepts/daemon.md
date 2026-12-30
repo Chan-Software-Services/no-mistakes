@@ -97,9 +97,9 @@ While executing steps, the daemon also owns child-process cleanup.
 Configured commands and one-shot agent subprocesses are terminated as a process tree on completion, failure, or cancellation so leaked test workers, build watchers, or dev servers cannot accumulate across runs.
 Each process is asked to exit first and only forcibly killed if it is still running a few seconds later.
 A process can still escape that tree by detaching itself into its own session, so when a run finishes the daemon also terminates anything still standing in that run's worktree, or in its Test step's scratch directory (`scratch/` inside the run's [evidence directory](/no-mistakes/reference/global-config/#testevidence)), before either directory is removed.
-That sweep is scoped by working directory: it never touches a directory of a run that is still active, and it can reach only a process working under `~/.no-mistakes/worktrees/`, in a run worktree a run record names in a configured worktree root, or in a run's scratch directory.
+That sweep is scoped by working directory: it never touches a directory of a run that is still active, and it matches only a process working under `~/.no-mistakes/worktrees/`, in a run worktree a run record names in a configured worktree root, or in a run's scratch directory, then ends that process with its descendants and the members of a process group it leads.
 A scratch directory that is a symbolic link, or whose run evidence directory is one, is not followed.
-A process that left those directories, or that works elsewhere in the evidence directory, is not reached.
+A process that left those directories, or that works elsewhere in the evidence directory, is not reached unless it is a descendant of a matched process or in a process group one leads.
 A Docker container outlives every process of the run, so the Test step's prompts ask its agent to label each container, network, and volume it starts with `no-mistakes.run=<run id>`, and when the run ends, failed runs included, the daemon removes every container (with its anonymous volumes), network, and volume carrying that run's label.
 A run the previous daemon was executing when it died is reaped the same way at the next startup, with its orphan worktree.
 Nothing without the label is ever touched, and a machine without Docker, or whose Docker engine is not running, skips this step.

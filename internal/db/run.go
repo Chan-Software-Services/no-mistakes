@@ -765,9 +765,9 @@ func (d *DB) SetRunWorktreeDir(id, dir string) error {
 }
 
 // SetRunEvidenceDir records the directory this run's evidence is written
-// under. The caller writes it before the pipeline starts, so that everything an
-// agent of this run can have started in its scratch directory stays findable
-// after an edit of test.evidence.local_root.
+// under. The caller writes it before the pipeline first starts, so that what an
+// agent started in that scratch directory stays findable after an edit of
+// test.evidence.local_root. A resume under another root does not update it.
 func (d *DB) SetRunEvidenceDir(id, dir string) error {
 	_, err := d.sql.Exec(`UPDATE runs SET evidence_dir = ?, updated_at = ? WHERE id = ?`, dir, now(), id)
 	if err != nil {

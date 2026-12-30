@@ -623,9 +623,10 @@ func sweepableWorktrees(sets ...[]db.RunWorktree) []procreap.Worktree {
 // daemon with another configuration resumed.
 //
 // Run rows are never pruned, so asking the disk keeps the matcher set bounded
-// by what is actually there rather than by run history: a run that ends removes
-// an empty scratch directory, and evidence retention removes the rest. Like
-// leftoverRecordedRunWorktrees it pays a stat or two per run to find out.
+// by what is actually there rather than by run history: under the configured
+// root, a run that ends removes an empty scratch directory, and evidence
+// retention removes the rest as its limits allow. Finding out costs a few stats
+// per run.
 func sweepableScratch(d *db.DB, evidenceRoot string) []procreap.Worktree {
 	runs, err := d.RunEvidenceDirs()
 	if err != nil {

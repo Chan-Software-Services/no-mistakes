@@ -83,8 +83,8 @@ type Victim struct {
 	Killed   bool // true when SIGTERM was not enough and SIGKILL was needed
 }
 
-// Worktree is one directory that belongs to a run, named by the record of that
-// run: its worktree, or its scratch directory.
+// Worktree is one directory that belongs to a recorded run: its worktree, or its
+// scratch directory.
 type Worktree struct {
 	Dir    string
 	RepoID string
@@ -96,11 +96,12 @@ type Options struct {
 	// WorktreesRoot is <NM_HOME>/worktrees. Required.
 	WorktreesRoot string
 
-	// Worktrees are run directories that do not live under WorktreesRoot: a
-	// run worktree the operator placed in a directory of their own
-	// (worktree_roots in the global config), and a run's scratch directory.
-	// Each entry must come from the record of the run it belongs to, and only
-	// that directory and its subdirectories are then in reach.
+	// Worktrees are run directories matched by name, which is the only way to
+	// reach one that does not live under WorktreesRoot: a run worktree the
+	// operator placed in a directory of their own (worktree_roots in the global
+	// config), and a run's scratch directory. Each entry must belong to a
+	// recorded run, and only a process in that directory or its subdirectories
+	// is then matched.
 	//
 	// Reach there cannot be a path shape the way it is under WorktreesRoot,
 	// which this process owns outright: the operator keeps their own files,

@@ -590,10 +590,11 @@ func (m *RunManager) broadcast(event ipc.Event) {
 // The sweep is pointed at the run's own directories, so a worktree placed
 // outside the default tree needs no configuration lookup and cannot be hidden
 // by a worktree_roots edit made while the run was executing. evidenceDirs are
-// every directory the run's evidence may have been written under; only the
-// scratch directory below each is swept, never the evidence kept beside it, so
-// this must run before anything removes or reaps them. The ordering rule for
-// the worktree and its rationale live on procreap.SweepRunWorktree.
+// the evidence directories the caller knows for the run, the recorded one and
+// the one its current config gives; only the scratch directory below each is
+// swept, never the evidence kept beside it, so this must run before anything
+// removes or reaps them. The ordering rule for the worktree and its rationale
+// live on procreap.SweepRunWorktree.
 func (m *RunManager) sweepRunProcesses(repoID, runID, wtDir string, evidenceDirs ...string) {
 	dirs := []procreap.Worktree{{Dir: wtDir, RepoID: repoID, RunID: runID}}
 	dirs = append(dirs, runScratchDirs(repoID, runID, evidenceDirs...)...)
