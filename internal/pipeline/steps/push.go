@@ -100,10 +100,10 @@ func (s *PushStep) Execute(sctx *pipeline.StepContext) (*pipeline.StepOutcome, e
 // moved to after a verified push. Callers that already advanced the ref with
 // their commit pass "".
 //
-// Every worktree git call here is step-scoped (stepGitRun), not git.Run,
-// because the CI step runs with a step-local PATH and credential environment
-// that a plain runner would not see. Gate-mirror calls stay on git.Run: they
-// operate on the bare gate directory, not the run worktree.
+// Every git call here that reaches the push remote is step-scoped and runs in
+// remoteGitDir (stepGateGitRun), not git.Run, because the CI step runs with a
+// step-local PATH and credential environment that a plain runner would not see.
+// Gate-mirror calls stay on git.Run: they read and write only the gate.
 // Publication becomes durable only after the remote and gate mirror settle;
 // the push binding and recorded head then land in one database update.
 //
@@ -158,7 +158,7 @@ func publishRunHead(sctx *pipeline.StepContext, headBeingPushed, localRefUpdate 
 	// A bare --force-with-lease offers no protection when pushing to a URL (no
 	// remote-tracking refs), so the anchor is explicit.
 	lastSeen := lastKnownBranchTip(ctx, sctx, branch, usingFork)
-	gitRun := func(args ...string) (string, error) { return stepGitRun(sctx, args...) }
+	gitRun := func(args ...string) (string, error) { return stepGateGitRun(sctx, args...) }
 	decision, err := resolveForcePushDecision(gitRun, pushURL, ref, headBeingPushed, lastSeen, sctx.Run.BaseSHA)
 	if err != nil {
 		return fmt.Errorf("push to %s: %w", pushTarget, err)
@@ -180,7 +180,7 @@ func publishRunHead(sctx *pipeline.StepContext, headBeingPushed, localRefUpdate 
 		// and a SHA-bound attestation depend on - which is what keeps that head
 		// from being rewritten when the branch integrated a moved base, which
 		// the Rebase and CI steps only ever do by merging.
-		if err := stepGitPushCommit(sctx, pushURL, headBeingPushed, ref, "", false); err != nil {
+		if err := stepGatePushCommit(sctx, pushURL, headBeingPushed, ref, "", false); err != nil {
 			return fmt.Errorf("push to %s: %w", pushTarget, err)
 		}
 	case decision.upToDate:
@@ -188,7 +188,7 @@ func publishRunHead(sctx *pipeline.StepContext, headBeingPushed, localRefUpdate 
 		// successful binding even though no objects needed to move.
 	default:
 		// Existing branch: force-with-lease anchored to the verified remote head.
-		if err := stepGitPushCommit(sctx, pushURL, headBeingPushed, ref, decision.remoteSHA, true); err != nil {
+		if err := stepGatePushCommit(sctx, pushURL, headBeingPushed, ref, decision.remoteSHA, true); err != nil {
 			return fmt.Errorf("push to %s: %w", pushTarget, err)
 		}
 	}
@@ -322,8 +322,9 @@ func updateGateMirrorAfterPush(ctx context.Context, sctx *pipeline.StepContext, 
 		}
 	}()
 
-	if fetchErr := git.FetchRemoteRef(ctx, gateDir, sctx.WorkDir, headBeingPushed, headBeingPushed); fetchErr != nil {
-		return fmt.Errorf("update gate mirror ref %s: fetch pushed head: %w", ref, fetchErr)
+	// A run's worktree is linked to the gate, so what it committed is there.
+	if _, err := git.Run(ctx, gateDir, "cat-file", "-e", headBeingPushed+"^{commit}"); err != nil {
+		return fmt.Errorf("update gate mirror ref %s: pushed head %s is not in the gate repository", ref, headBeingPushed)
 	}
 
 	gateTip, exists, err := git.DirectRefTarget(ctx, gateDir, ref)

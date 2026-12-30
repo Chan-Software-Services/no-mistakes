@@ -598,7 +598,7 @@ func publishedBranchHead(sctx *pipeline.StepContext) (string, error) {
 	defer cancel()
 	bounded := *sctx
 	bounded.Ctx = ctx
-	out, err := stepGitRun(&bounded, "ls-remote", resolvePushURL(sctx), ref)
+	out, err := stepGateGitRun(&bounded, "ls-remote", resolvePushURL(sctx), ref)
 	if err != nil {
 		return "", err
 	}

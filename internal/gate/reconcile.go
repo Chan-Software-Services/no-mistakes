@@ -35,6 +35,11 @@ type StaleBranchPlan struct {
 // contains all of its content, as docs/src/content/docs/concepts/gate-model.md
 // describes.
 func ReconcileStaleBranch(ctx context.Context, gateDir, workDir, branch, liveHead string) (StaleBranchReconciliation, error) {
+	unlock, err := git.ShareGateRefs(ctx, gateDir)
+	if err != nil {
+		return StaleBranchReconciliation{}, err
+	}
+	defer unlock()
 	plan, err := PlanStaleBranchReconciliation(ctx, gateDir, workDir, branch, liveHead)
 	if err != nil || !plan.Reconcile {
 		return StaleBranchReconciliation{}, err
@@ -106,8 +111,10 @@ func planStaleBranchReconciliation(ctx context.Context, gateDir, workDir, branch
 	if objectType, err := git.Run(ctx, gateDir, "cat-file", "-t", gateHead); err != nil || objectType != "commit" {
 		return plan, fmt.Errorf("private mirror ref %s does not point at a commit", branchRef)
 	}
-	if err := git.FetchRemoteRef(ctx, gateDir, workDir, liveHead, liveHead); err != nil {
-		return plan, fmt.Errorf("stage live head for private mirror reconciliation: %w", err)
+	if _, err := git.Run(ctx, gateDir, "cat-file", "-e", liveHead+"^{commit}"); err != nil {
+		if err := git.FetchRemoteRef(ctx, gateDir, workDir, liveHead, liveHead); err != nil {
+			return plan, fmt.Errorf("stage live head for private mirror reconciliation: %w", err)
+		}
 	}
 
 	// An ancestor needs no reconciliation: the caller's ordinary push is
@@ -204,6 +211,11 @@ func RestoreReconciledBranch(ctx context.Context, gateDir, branch string, result
 	if !result.Reconciled {
 		return nil
 	}
+	unlock, err := git.ShareGateRefs(ctx, gateDir)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	if err := git.ValidateBareRepository(ctx, gateDir); err != nil {
 		return err
 	}

@@ -735,6 +735,7 @@ func newPreparationTestContext(t *testing.T, ag agent.Agent, workDir, baseSHA, h
 	sctx := newTestContext(t, ag, workDir, baseSHA, headSHA, cmds)
 	gateDir := t.TempDir()
 	gitCmd(t, gateDir, "init", "--bare")
+	lendWorktreeToGate(t, workDir, gateDir)
 	sctx.GateDir = gateDir
 	return sctx
 }

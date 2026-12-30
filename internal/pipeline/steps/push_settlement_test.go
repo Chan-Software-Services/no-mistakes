@@ -10,7 +10,7 @@ import (
 )
 
 func TestMirrorSettlementFailureRestoresArchivedBranch(t *testing.T) {
-	for _, failure := range []string{"fetch", "recreate"} {
+	for _, failure := range []string{"missing head", "recreate"} {
 		t.Run(failure, func(t *testing.T) {
 			dir, base, submitted := setupGitRepo(t)
 			sctx := newTestContextWithDBRecords(t, &mockAgent{name: "test"}, dir, base, submitted, config.Commands{})
@@ -35,19 +35,18 @@ func TestMirrorSettlementFailureRestoresArchivedBranch(t *testing.T) {
 			gitCmd(t, upstream, "init", "--bare")
 			gitCmd(t, dir, "push", upstream, reviewed+":refs/heads/feature")
 			hook := filepath.Join(gateDir, "hooks", "reference-transaction")
-			wantError := "fetch pushed head"
-			condition := "case \"$ref\" in refs/no-mistakes/fetch/*) exit 1;; esac"
+			// The head handed to settlement, which the gate lacks in the first case.
+			pushed, wantError := strings.Repeat("1", len(reviewed)), "is not in the gate repository"
 			if failure == "recreate" {
-				wantError = "update gate mirror ref refs/heads/feature to"
-				condition = "if [ \"$ref\" = refs/heads/feature ] && [ \"$new\" = " + reviewed + " ]; then exit 1; fi"
+				pushed, wantError = reviewed, "update gate mirror ref refs/heads/feature to"
+				// Reject the recreation using Git's real transaction hook.
+				// Archival, deletion, and restoration of the old head remain valid.
+				script := "#!/bin/sh\n[ \"$1\" = prepared ] || exit 0\nwhile read old new ref; do\nif [ \"$ref\" = refs/heads/feature ] && [ \"$new\" = " + reviewed + " ]; then exit 1; fi\ndone\nexit 0\n"
+				if err := os.WriteFile(hook, []byte(script), 0o755); err != nil {
+					t.Fatal(err)
+				}
 			}
-			// Reject the selected operation using Git's real transaction hook.
-			// Archival, deletion, and restoration of the old head remain valid.
-			script := "#!/bin/sh\n[ \"$1\" = prepared ] || exit 0\nwhile read old new ref; do\n" + condition + "\ndone\nexit 0\n"
-			if err := os.WriteFile(hook, []byte(script), 0o755); err != nil {
-				t.Fatal(err)
-			}
-			err = updateGateMirrorAfterPush(sctx.Ctx, sctx, "refs/heads/feature", reviewed, plan)
+			err = updateGateMirrorAfterPush(sctx.Ctx, sctx, "refs/heads/feature", pushed, plan)
 			if err == nil || !strings.Contains(err.Error(), wantError) {
 				t.Fatalf("settlement error = %v, want %s", err, wantError)
 			}
@@ -60,7 +59,7 @@ func TestMirrorSettlementFailureRestoresArchivedBranch(t *testing.T) {
 			if got := gitCmd(t, upstream, "rev-parse", "refs/heads/feature"); got != reviewed {
 				t.Fatalf("upstream = %s, want %s", got, reviewed)
 			}
-			if err := os.Remove(hook); err != nil {
+			if err := os.Remove(hook); err != nil && !os.IsNotExist(err) {
 				t.Fatal(err)
 			}
 			if err := updateGateMirrorAfterPush(sctx.Ctx, sctx, "refs/heads/feature", reviewed, plan); err != nil {

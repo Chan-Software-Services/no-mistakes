@@ -64,11 +64,6 @@ func resolveBranchBaseSHA(ctx context.Context, sctx *pipeline.StepContext, fallb
 	return resolveBaseSHA(ctx, sctx.WorkDir, fallbackBaseSHA, defaultBranch), nil
 }
 
-func resolveDefaultBranchTipSHA(ctx context.Context, workDir, upstreamURL, fallbackBaseSHA, defaultBranch string) string {
-	sha, _ := resolveDefaultBranchTip(ctx, workDir, upstreamURL, fallbackBaseSHA, defaultBranch)
-	return sha
-}
-
 func resolveRunDefaultBranchTip(ctx context.Context, sctx *pipeline.StepContext, fallbackBaseSHA, defaultBranch string) (string, bool) {
 	if strings.TrimSpace(defaultBranch) != "" {
 		if err := fetchRunUpstreamBranch(ctx, sctx, defaultBranch); err != nil {
@@ -82,22 +77,6 @@ func resolveRunDefaultBranchTip(ctx context.Context, sctx *pipeline.StepContext,
 	return resolveBaseSHA(ctx, sctx.WorkDir, fallbackBaseSHA, defaultBranch), false
 }
 
-func resolveDefaultBranchTip(ctx context.Context, workDir, upstreamURL, fallbackBaseSHA, defaultBranch string) (string, bool) {
-	if strings.TrimSpace(defaultBranch) != "" {
-		remoteName := resolveUpstreamRemoteName(ctx, workDir, upstreamURL)
-		if err := git.FetchRemoteBranch(ctx, workDir, remoteName, defaultBranch); err != nil {
-			return unresolvedDefaultBranchTip(ctx, workDir, fallbackBaseSHA, defaultBranch), false
-		}
-		for _, ref := range []string{remoteName + "/" + defaultBranch, defaultBranch} {
-			sha, err := git.Run(ctx, workDir, "rev-parse", "--verify", ref)
-			if err == nil && strings.TrimSpace(sha) != "" {
-				return strings.TrimSpace(sha), true
-			}
-		}
-	}
-	return resolveBaseSHA(ctx, workDir, fallbackBaseSHA, defaultBranch), false
-}
-
 func unresolvedDefaultBranchTip(ctx context.Context, workDir, fallbackBaseSHA, defaultBranch string) string {
 	if !git.IsZeroSHA(fallbackBaseSHA) {
 		return fallbackBaseSHA
@@ -107,23 +86,6 @@ func unresolvedDefaultBranchTip(ctx context.Context, workDir, fallbackBaseSHA, d
 		return strings.TrimSpace(sha)
 	}
 	return git.EmptyTreeSHA
-}
-
-func resolveUpstreamRemoteName(ctx context.Context, workDir, upstreamURL string) string {
-	if strings.TrimSpace(upstreamURL) == "" {
-		return "origin"
-	}
-	remotes, err := git.Run(ctx, workDir, "remote")
-	if err != nil {
-		return "origin"
-	}
-	for _, remote := range strings.Fields(remotes) {
-		url, urlErr := git.GetRemoteURL(ctx, workDir, remote)
-		if urlErr == nil && strings.TrimSpace(url) == strings.TrimSpace(upstreamURL) {
-			return remote
-		}
-	}
-	return "origin"
 }
 
 func mergeBaseWithDefaultBranch(ctx context.Context, workDir, defaultBranch string) string {
@@ -167,15 +129,15 @@ func normalizedBranchRef(ref string) string {
 }
 
 // resolveUpstreamURL returns the upstream URL to push or query. Ordinarily it
-// prefers the worktree's configured "origin" remote, which inherits any
-// embedded credentials from the gate's bare repo. When run-start discovery
+// prefers the gate's configured "origin" remote, which may hold embedded
+// credentials. When run-start discovery
 // verified a different current clone URL, it prefers that refreshed repo value
 // instead. It also falls back to the repo record when origin cannot be read.
 //
 // This separation lets the database and logs store a redacted URL while the
 // credential still reaches the git push/ls-remote argv that needs it.
 func resolveUpstreamURL(sctx *pipeline.StepContext) string {
-	if url, err := git.GetRemoteURL(sctx.Ctx, sctx.WorkDir, "origin"); err == nil && strings.TrimSpace(url) != "" {
+	if url, err := git.GetRemoteURL(sctx.Ctx, remoteGitDir(sctx), "origin"); err == nil && strings.TrimSpace(url) != "" {
 		// A matching redacted value means origin may carry credentials that the
 		// database intentionally omits. A different registration was refreshed
 		// from the working clone at run start, so prefer it without rewriting
@@ -214,12 +176,13 @@ func fetchRunUpstreamBranch(ctx context.Context, sctx *pipeline.StepContext, bra
 }
 
 func fetchRunUpstreamBranchInner(ctx context.Context, sctx *pipeline.StepContext, branch string) error {
+	dir := remoteGitDir(sctx)
 	upstreamURL := resolveUpstreamURL(sctx)
-	originURL, err := git.GetRemoteURL(ctx, sctx.WorkDir, "origin")
+	originURL, err := git.GetRemoteURL(ctx, dir, "origin")
 	if err == nil && upstreamURL == originURL {
-		return git.FetchRemoteBranch(ctx, sctx.WorkDir, "origin", branch)
+		return git.FetchRemoteBranch(ctx, dir, "origin", branch)
 	}
-	return git.FetchRemoteBranchToRef(ctx, sctx.WorkDir, upstreamURL, branch, "refs/remotes/origin/"+branch)
+	return git.FetchRemoteBranchToRef(ctx, dir, upstreamURL, branch, "refs/remotes/origin/"+branch)
 }
 
 // resolvePushURL returns the URL to push to: the fork when one is configured

@@ -194,8 +194,36 @@ func stepGitRun(sctx *pipeline.StepContext, args ...string) (string, error) {
 
 // stepGitRunRaw preserves NUL-delimited paths and porcelain status columns.
 func stepGitRunRaw(sctx *pipeline.StepContext, args ...string) (string, error) {
-	cmd := stepCmd(sctx, "git", args...)
-	cmd.Env = git.NonInteractiveEnvFrom(cmd.Env, sctx.WorkDir)
+	return stepGitRunRawIn(sctx, sctx.WorkDir, args...)
+}
+
+// remoteGitDir is where a step runs the git that reaches a remote: the run's
+// gate repository, and the worktree only where the run has no gate, as in unit
+// tests and eval. Such a command names a commit by its id, since the gate's HEAD
+// is not the run's.
+func remoteGitDir(sctx *pipeline.StepContext) string {
+	if sctx.GateDir != "" {
+		return sctx.GateDir
+	}
+	return sctx.WorkDir
+}
+
+// stepGateGitRun is stepGitRun in remoteGitDir.
+func stepGateGitRun(sctx *pipeline.StepContext, args ...string) (string, error) {
+	out, err := stepGitRunRawIn(sctx, remoteGitDir(sctx), args...)
+	return strings.TrimSpace(out), err
+}
+
+// stepGitRunRawIn runs git in dir, which it names to git when dir is the gate, so
+// that a bare repository is opened under safe.bareRepository=explicit too.
+func stepGitRunRawIn(sctx *pipeline.StepContext, dir string, args ...string) (string, error) {
+	argv := args
+	if dir == sctx.GateDir && dir != "" {
+		argv = append([]string{"--git-dir=" + dir}, args...)
+	}
+	cmd := stepCmd(sctx, "git", argv...)
+	cmd.Dir = dir
+	cmd.Env = git.NonInteractiveEnvFrom(cmd.Env, dir)
 	out, err := cmd.Output()
 	if err != nil {
 		stderr := ""
@@ -211,11 +239,12 @@ func stepGitHeadSHA(sctx *pipeline.StepContext) (string, error) {
 	return stepGitRun(sctx, "rev-parse", "HEAD")
 }
 
-// stepGitPushCommit pushes an explicit commit to a remote ref with the
-// StepContext's environment, mirroring git.PushCommit's argument assembly. The
-// explicit source SHA (rather than HEAD) is what lets a caller publish exactly
-// the commit it verified, even if the worktree moves underneath it.
-func stepGitPushCommit(sctx *pipeline.StepContext, remote, commitSHA, ref, expectedSHA string, forceWithLease bool) error {
+// stepGatePushCommit pushes an explicit commit to a remote ref from
+// remoteGitDir with the StepContext's environment, mirroring git.PushCommit's
+// argument assembly. The explicit source SHA (rather than HEAD) is what lets a
+// caller publish exactly the commit it verified, even if the worktree moves
+// underneath it.
+func stepGatePushCommit(sctx *pipeline.StepContext, remote, commitSHA, ref, expectedSHA string, forceWithLease bool) error {
 	args := []string{"push", remote}
 	if forceWithLease {
 		if expectedSHA != "" {
@@ -225,7 +254,7 @@ func stepGitPushCommit(sctx *pipeline.StepContext, remote, commitSHA, ref, expec
 		}
 	}
 	args = append(args, commitSHA+":"+ref)
-	_, err := stepGitRun(sctx, args...)
+	_, err := stepGateGitRun(sctx, args...)
 	return err
 }
 

@@ -224,13 +224,14 @@ func fakeGitPassthroughHandler(args []string) {
 
 func fakeGitMoveHeadPassthroughHandler(args []string) {
 	realGit := os.Getenv("FAKE_CLI_REAL_GIT")
-	if len(args) > 0 && args[0] == "push" {
+	if fakeGitSubcommand(args) == "push" {
 		replacementHead := os.Getenv("FAKE_CLI_REPLACEMENT_HEAD")
-		if replacementHead == "" {
-			fmt.Fprintln(os.Stderr, "missing FAKE_CLI_REPLACEMENT_HEAD")
+		worktree := os.Getenv("FAKE_CLI_WORKTREE")
+		if replacementHead == "" || worktree == "" {
+			fmt.Fprintln(os.Stderr, "missing FAKE_CLI_REPLACEMENT_HEAD or FAKE_CLI_WORKTREE")
 			os.Exit(1)
 		}
-		cmd := exec.Command(realGit, "reset", "--hard", replacementHead)
+		cmd := exec.Command(realGit, "-C", worktree, "reset", "--hard", replacementHead)
 		cmd.Stdout = io.Discard
 		cmd.Stderr = os.Stderr
 		if err := cmd.Run(); err != nil {
@@ -365,7 +366,7 @@ func fakeGitRequireNonInteractiveEnvHandler(args []string) {
 
 func fakeGitRemoteErrorHandler(args []string) {
 	realGit := os.Getenv("FAKE_CLI_REAL_GIT")
-	if len(args) > 0 && (args[0] == "ls-remote" || args[0] == "push") {
+	if sub := fakeGitSubcommand(args); sub == "ls-remote" || sub == "push" {
 		fmt.Fprintf(os.Stderr, "remote failed: %s\n", strings.Join(args, " "))
 		os.Exit(1)
 	}
