@@ -7,9 +7,11 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"testing/synctest"
@@ -113,6 +115,148 @@ func TestWaitForDaemonStopRetriesProcessProbeErrors(t *testing.T) {
 	if checks < 2 {
 		t.Fatalf("daemonProcessRunning checks = %d, want at least 2", checks)
 	}
+}
+
+// recordBlockingDaemon starts a process that stands in for a daemon and records
+// it in the PID file under p. end kills and reaps it.
+func recordBlockingDaemon(t *testing.T, p *paths.Paths) (instance daemonInstance, end func()) {
+	t.Helper()
+	cmd := exec.Command(os.Args[0])
+	cmd.Env = append(os.Environ(), "NM_DAEMON_HELPER_PROCESS=block")
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	end = sync.OnceFunc(func() {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+	})
+	t.Cleanup(end)
+	startedAt, err := daemonProcessStartTime(cmd.Process.Pid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeDaemonPIDRecord(t, p.PIDFile(), daemonPIDFile{PID: cmd.Process.Pid, StartedAt: startedAt.UTC()})
+	return daemonInstance{pid: cmd.Process.Pid, startedAt: startedAt}, end
+}
+
+// A daemon gone by the time the stop wait is over was stopped, whatever the
+// last health call said: one call may outlast the whole wait.
+func TestWaitForDaemonStopSucceedsOnceTheDaemonIsGone(t *testing.T) {
+	const stopTimeout = 200 * time.Millisecond
+	setup := func(t *testing.T) (*paths.Paths, *[]int) {
+		t.Helper()
+		p := paths.WithRoot(t.TempDir())
+		if err := p.EnsureDirs(); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p.Socket(), []byte("still-there"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("NM_TEST_DAEMON_STOP_TIMEOUT", stopTimeout.String())
+		oldHealth := daemonHealthCheck
+		oldKill := daemonKillPID
+		t.Cleanup(func() {
+			daemonHealthCheck = oldHealth
+			daemonKillPID = oldKill
+		})
+		killed := &[]int{}
+		daemonKillPID = func(pid int) error {
+			*killed = append(*killed, pid)
+			return errors.New("os: process already finished")
+		}
+		return p, killed
+	}
+	assertCleared := func(t *testing.T, p *paths.Paths) {
+		t.Helper()
+		for _, path := range []string{p.PIDFile(), p.Socket()} {
+			if _, err := os.Stat(path); !os.IsNotExist(err) {
+				t.Errorf("%s was left behind: %v", path, err)
+			}
+		}
+	}
+	// lateReply answers one health call after the wait is over, having run
+	// meanwhile, and answers "not running" from then on.
+	lateReply := func(meanwhile func()) {
+		calls := 0
+		daemonHealthCheck = func(*paths.Paths) (bool, error) {
+			calls++
+			if calls > 1 {
+				return false, nil
+			}
+			time.Sleep(stopTimeout + 100*time.Millisecond)
+			meanwhile()
+			return true, nil
+		}
+	}
+
+	t.Run("it exits during a late health reply", func(t *testing.T) {
+		p, killed := setup(t)
+		instance, end := recordBlockingDaemon(t, p)
+		lateReply(end)
+
+		if err := waitForDaemonStop(p, instance); err != nil {
+			t.Fatal(err)
+		}
+		if len(*killed) != 0 {
+			t.Errorf("killed %v, want nothing", *killed)
+		}
+		assertCleared(t, p)
+	})
+
+	t.Run("another daemon has started since", func(t *testing.T) {
+		p, killed := setup(t)
+		instance, end := recordBlockingDaemon(t, p)
+		var next daemonInstance
+		lateReply(func() {
+			end()
+			next, _ = recordBlockingDaemon(t, p)
+		})
+
+		if err := waitForDaemonStop(p, instance); err != nil {
+			t.Fatal(err)
+		}
+		if len(*killed) != 0 {
+			t.Errorf("killed %v, want nothing", *killed)
+		}
+		if pid, err := ReadPID(p); err != nil || pid != next.pid {
+			t.Errorf("pid file = %d, %v; want the next daemon's %d", pid, err, next.pid)
+		}
+		if _, err := os.Stat(p.Socket()); err != nil {
+			t.Errorf("the next daemon's socket was removed: %v", err)
+		}
+	})
+
+	t.Run("it exits while being ended", func(t *testing.T) {
+		p, _ := setup(t)
+		instance, end := recordBlockingDaemon(t, p)
+		daemonHealthCheck = func(*paths.Paths) (bool, error) { return true, nil }
+		daemonKillPID = func(int) error {
+			end()
+			return errors.New("os: process already finished")
+		}
+
+		if err := waitForDaemonStop(p, instance); err != nil {
+			t.Fatal(err)
+		}
+		assertCleared(t, p)
+	})
+
+	t.Run("it died without cleaning up", func(t *testing.T) {
+		p, killed := setup(t)
+		instance, end := recordBlockingDaemon(t, p)
+		end()
+		daemonHealthCheck = func(*paths.Paths) (bool, error) {
+			return false, errors.New("dial unix: connect: connection refused")
+		}
+
+		if err := waitForDaemonStop(p, instance); err != nil {
+			t.Fatal(err)
+		}
+		if len(*killed) != 0 {
+			t.Errorf("killed %v, want nothing", *killed)
+		}
+		assertCleared(t, p)
+	})
 }
 
 func TestDaemonStartTimeoutMatchesPlatformStartupWork(t *testing.T) {

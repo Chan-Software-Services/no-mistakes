@@ -715,6 +715,13 @@ func (i daemonInstance) exited() (bool, error) {
 	return diff > orphanStartTimeTolerance, nil
 }
 
+// provablyExited reports whether a captured daemon process is known to be gone.
+// Unlike exited, nothing captured proves nothing.
+func (i daemonInstance) provablyExited() bool {
+	exited, err := i.exited()
+	return i.pid > 0 && err == nil && exited
+}
+
 func stopDetachedDaemonByPID(p *paths.Paths) error {
 	pid, err := ReadPID(p)
 	if err != nil {
@@ -858,9 +865,25 @@ func waitForDaemonStop(p *paths.Paths, instance daemonInstance) error {
 		time.Sleep(100 * time.Millisecond)
 	}
 
-	// Try to kill by PID as last resort. Prefer the PID file, which carries
-	// its own consistency validation; fall back to the captured instance for
-	// a daemon that already removed its PID file but is still running.
+	// One health call may outlast the whole wait, and a daemon that died
+	// without cleaning up fails every one of them, so the process has the last
+	// word: before it is ended, and again when ending it failed.
+	if !instance.provablyExited() {
+		err := killUnstoppedDaemon(p, instance)
+		if err == nil || !instance.provablyExited() {
+			return err
+		}
+	}
+	clearLeftoverDaemonArtifacts(p)
+	slog.Info("daemon stopped")
+	return nil
+}
+
+// killUnstoppedDaemon ends by PID a daemon that outlived the stop wait.
+func killUnstoppedDaemon(p *paths.Paths, instance daemonInstance) error {
+	// Prefer the PID file, which carries its own consistency validation; fall
+	// back to the captured instance for a daemon that already removed its PID
+	// file but is still running.
 	pid, err := ReadPID(p)
 	switch {
 	case err == nil:
@@ -900,6 +923,22 @@ func waitForDaemonStop(p *paths.Paths, instance daemonInstance) error {
 		time.Sleep(100 * time.Millisecond)
 	}
 	return fmt.Errorf("daemon pid %d still running after kill", pid)
+}
+
+// clearLeftoverDaemonArtifacts clears what a daemon that is gone left behind.
+// Files whose PID record names a running process stay: another daemon may have
+// started since.
+func clearLeftoverDaemonArtifacts(p *paths.Paths) {
+	pid, err := ReadPID(p)
+	switch {
+	case err == nil:
+		if running, err := daemonProcessRunning(pid); err != nil || running {
+			return
+		}
+	case !os.IsNotExist(err):
+		return
+	}
+	cleanupDaemonArtifacts(p)
 }
 
 func cleanupDaemonArtifacts(p *paths.Paths) {
