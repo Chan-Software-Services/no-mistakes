@@ -171,7 +171,8 @@ Executable used for Forgejo PR and CI operations.
 | Default | `forgejo-axi` |
 
 A bare name is resolved from the daemon's effective `PATH`; an explicit path is executed directly.
-A relative path with a slash in it is looked for in the directory the CLI starts in, so it is not found where [that directory is in the gate](/no-mistakes/concepts/gate-model/#changes-that-need-no-setting): on a gate that keeps its refs as reftable, and on every gate with [`command_launcher`](#command_launcher) set. Give an absolute path or a bare name.
+A relative path with a slash in it is looked for in the directory the CLI starts in, so it is not found where [that directory is in the gate](/no-mistakes/concepts/gate-model/#changes-that-need-no-setting): on a gate that keeps its refs as reftable, and on every gate with [`command_launcher`](#command_launcher) set.
+Give an absolute path or a bare name.
 See [Provider Integration](/no-mistakes/guides/provider-integration/#forgejo) for setup and the [environment reference](/no-mistakes/reference/environment/#forgejo_base_url) for host and token configuration.
 
 ### acp_registry_overrides
@@ -617,6 +618,7 @@ forge_profiles:
 Paths must be absolute or begin with `~/`; environment variables and other shell expansion are not supported. Host keys are case-insensitive.
 
 When a repository matches a profile, no-mistakes validates it before starting the pipeline and applies an immutable environment to every subprocess in that run: built-in provider commands, custom shell commands, agents, managed agent servers, and the run's Git commands together with any hooks or credential helpers they spawn. A GitHub profile sets `GH_CONFIG_DIR` and removes higher-precedence GitHub token, host, and repository variables; a GitLab profile does the equivalent for `GLAB_CONFIG_DIR` and GitLab variables. The daemon process environment is never changed.
+With [`command_launcher`](#command_launcher) set, what starts through it gets that environment without the login variables, the profile's `GH_CONFIG_DIR` or `GLAB_CONFIG_DIR` among them.
 
 Each selected GitHub config must contain the target host and exactly one account for it, with that account active. A selected GitLab config must contain the target host. An optional `expected_login` pins the account name the profile must be signed in as; resolution fails closed when the config's active login differs or is missing, so a swapped or re-authenticated config directory can never route a run through the wrong account. It carries an account name only, never credentials. `no-mistakes doctor` validates every configured profile and its online authentication.
 
