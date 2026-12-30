@@ -62,11 +62,12 @@ If the daemon executable path cannot be determined, the update aborts before rep
 `no-mistakes daemon stop` and `no-mistakes daemon restart` apply the same guard: if pending or running pipeline runs exist, each refuses by default and lists the active runs, and each takes its own `--force` to proceed anyway.
 The runs are read from the database, so the guard holds for a daemon that does not answer.
 When the database cannot be read, both refuse without `--force`, saying they cannot tell whether runs are active, and with `--force` they warn and go on.
-With an unreadable database, every gate under `NM_HOME` counts as registered for the containment rule below, so a step's own worktree is still refused.
+With an unreadable database, every gate under `NM_HOME` counts as registered for the containment rule below.
 That `--force` override is available only to an ordinary top-level caller. A
 process descended from an active validation-step agent cannot start, stop,
 restart, or update the daemon; recursive containment refuses the command before
 any lifecycle mutation, with no `--force` or `--yes` bypass.
+While no daemon answers (not running, or silent), only the caller's working directory is checked, so the rule then holds only for a caller inside a registered gate's worktree.
 Every invocation of `daemon stop`, `daemon restart`, or `update` - forced or not - logs the caller's PID, parent PID, and parent command line to `~/.no-mistakes/logs/cli.log` so a later incident can identify which agent or process triggered it.
 
 The daemon writes an identity record to `~/.no-mistakes/daemon.pid` and listens on a Unix socket at `~/.no-mistakes/socket`. On Windows, it uses a localhost TCP listener and a protected endpoint file at the same path. CLI clients bound how long they wait for that socket to accept a connection with `daemon_connect_timeout` (default `3s`, override with `NM_DAEMON_CONNECT_TIMEOUT`), so a daemon process that is alive but stuck fails the connection instead of hanging the caller; see [Troubleshooting](/no-mistakes/guides/troubleshooting/#check-for-stale-artifacts).
@@ -78,7 +79,11 @@ A daemon that does not answer in time may still be running, so it is never treat
 `daemon start`, and the commands that ensure the daemon is running, fail saying the daemon did not answer, and start and kill nothing.
 `no-mistakes`'s status views (`axi`, `status`, `doctor`) show it as `not answering`, and `axi abort --run` fails without reporting the run's stored state as final.
 Commands that need the daemon to classify where they are called from refuse; `daemon start`, `daemon stop`, `daemon restart` and `update` classify the caller locally instead, so the daemon can still be recovered.
-To recover, run `no-mistakes daemon stop`: when the shutdown request gets no reply, it waits for the process to exit and then ends it by its recorded process ID, after checking that the ID still belongs to that daemon.
+To recover, run `no-mistakes daemon stop`.
+With a managed service, it asks the service manager to stop the unit instead of sending a shutdown request, and waits for the process to exit.
+A daemon with no managed service, or whose unit the service manager could not stop, is sent a shutdown request, and when that gets no reply the command waits for the process to exit.
+A process still running after either wait is ended by its recorded process ID, after checking that the ID still belongs to that daemon.
+When the connection for the shutdown request itself times out, the process is ended that way at once, with no wait.
 A process that fails that check is never killed, and the error says what was found.
 After accepting a shutdown request, `daemon stop` waits for the daemon process itself to exit before returning success. Losing IPC health is not enough because the listener closes near the start of shutdown, while the singleton lock and other process-owned resources are released only at process exit. `daemon restart` uses the same complete-stop handoff before starting the replacement, so the old and new processes do not contend for the root.
 
