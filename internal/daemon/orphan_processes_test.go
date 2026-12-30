@@ -656,27 +656,9 @@ func TestDaemonStartupReapsServersLeftInEndedRunsScratchDirectories(t *testing.T
 	orphanProcessMinAge = 0
 	t.Cleanup(func() { orphanProcessMinAge = orig })
 
-	// A short root: the daemon's socket lives under it.
-	home, err := os.MkdirTemp("", "dtest")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { os.RemoveAll(home) })
-	p := paths.WithRoot(home)
-	if err := p.EnsureDirs(); err != nil {
-		t.Fatal(err)
-	}
+	p, d := newTestDaemonHome(t)
 	currentRoot := filepath.Join(t.TempDir(), "current-root")
-	configYAML := "agent: claude\nagent_path_override:\n  claude: " + writeMockClaude(t, t.TempDir()) + "\n"
-	if err := os.WriteFile(p.ConfigFile(), []byte(configYAML), 0o644); err != nil {
-		t.Fatal(err)
-	}
 	configureEvidenceRoot(t, p, currentRoot)
-	d, err := db.Open(p.DB())
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { d.Close() })
 	repo, err := d.InsertRepoWithID("repo1", "/nonexistent/work", "https://example.com/owner/repo1", "main")
 	if err != nil {
 		t.Fatal(err)
@@ -718,6 +700,40 @@ func TestDaemonStartupReapsServersLeftInEndedRunsScratchDirectories(t *testing.T
 	}
 	if !processIsAlive(unclaimedPID) {
 		t.Errorf("daemon startup killed %d in a directory no run row names", unclaimedPID)
+	}
+}
+
+// TestDaemonStartupReapsAYoungServerInTheScratchDirectoryOfARunItRemoves pins
+// that the age floor of the startup orphan sweep does not hold back the scratch
+// directory of a run whose worktree startup removes: a daemon restarted right
+// after it died finds that server only seconds old.
+func TestDaemonStartupReapsAYoungServerInTheScratchDirectoryOfARunItRemoves(t *testing.T) {
+	p, d := newTestDaemonHome(t)
+	repo, err := d.InsertRepoWithID("repo1", "/nonexistent/work", "https://example.com/owner/repo1", "main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, err := d.InsertRun(repo.ID, "feature", "headsha", "basesha")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := d.UpdateRunStatus(run.ID, types.RunFailed); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(p.WorktreeDir(repo.ID, run.ID), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	evidenceDir := p.RunEvidenceDir("", run.ID)
+	scratchPID := startOrphanInWorktree(t, filepath.Join(evidenceDir, evidence.ScratchDirName, "served"))
+	besidePID := startOrphanInWorktree(t, evidenceDir)
+
+	runTestDaemon(t, p, d, nil)
+
+	if !pidGone(scratchPID) {
+		t.Errorf("young orphan %d in the removed run's scratch directory survived daemon startup", scratchPID)
+	}
+	if !processIsAlive(besidePID) {
+		t.Errorf("daemon startup killed %d in an evidence directory outside scratch", besidePID)
 	}
 }
 

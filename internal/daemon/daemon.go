@@ -465,11 +465,12 @@ func recoverOnStartup(d *db.DB, p *paths.Paths, mgr *RunManager, layout *worktre
 		global = nil
 	}
 	root := evidenceRootFor(p, global)
-	sweepOrphanRunProcesses(d, p, sweepableWorktrees(leftover, activeWorktrees), sweepableScratch(d, root))
+	scratch := sweepableScratch(d, root)
+	sweepOrphanRunProcesses(d, p, sweepableWorktrees(leftover, activeWorktrees), scratch)
 	logStartupPhase("orphan_processes", orphanProcStarted)
 
 	worktreeStarted := time.Now()
-	cleanupOrphanWorktrees(d, p, leftover)
+	cleanupOrphanWorktrees(d, p, leftover, scratch...)
 	logStartupPhase("worktree_cleanup", worktreeStarted)
 
 	// Evidence is reaped after stale-run recovery for the same reason worktrees
@@ -552,15 +553,17 @@ func isGitAncestor(ctx context.Context, dir, ancestor, descendant string) bool {
 // predecessor daemon's group teardown cannot reach a child that left its
 // process group (see internal/procreap), and once that child reparents to init
 // nothing lineage-based can name it again - it just keeps burning CPU and
-// holding a deleted directory open. This runs after stale-run recovery so every run's status is settled, and before
-// worktree cleanup so the directories are freed of their holders first, and
-// before evidence reaping, which may remove a scratch directory.
+// holding a deleted directory open. This runs after stale-run recovery so every
+// run's status is settled, before worktree cleanup so the directories are freed
+// of their holders first, and before evidence reaping, which may remove a
+// scratch directory.
 //
 // Reach outside the default worktrees tree is exactly the recorded run
 // worktrees and each run's own scratch directory, never a configured root:
 // signalling in an operator's own directory is limited to the directories that
-// belong to one of our run rows, and a placement or evidence root the operator
-// has since reconfigured away is still swept because the run recorded it.
+// belong to one of our run rows. A worktree placement or evidence root the
+// operator has since reconfigured away is still swept where the run recorded it
+// when it started.
 func sweepOrphanRunProcesses(d *db.DB, p *paths.Paths, worktrees, scratch []procreap.Worktree) {
 	ctx := context.Background()
 	wtRoot := p.WorktreesDir()
@@ -805,14 +808,23 @@ func reportUnusableWorktreeRoots(d *db.DB, layout *worktrees.Layout) {
 // pass runs before the daemon binds its socket, against the startup budget. A
 // crash that leaves several directories behind would otherwise make the daemon
 // slower to start the more there is to clean up.
-func cleanupOrphanWorktrees(d *db.DB, p *paths.Paths, leftover []db.RunWorktree) {
+func cleanupOrphanWorktrees(d *db.DB, p *paths.Paths, leftover []db.RunWorktree, scratch ...procreap.Worktree) {
 	ctx := context.Background()
 	removable, repoDirs := defaultTreeOrphanWorktrees(d, p)
 	removable = append(removable, recordedOrphanWorktrees(d, p, leftover)...)
 
 	sweepable := make([]procreap.Worktree, 0, len(removable))
+	removing := make(map[string]bool, len(removable))
 	for _, wt := range removable {
 		sweepable = append(sweepable, procreap.Worktree{Dir: wt.dir, RepoID: wt.repoID, RunID: wt.runID})
+		removing[wt.runID] = true
+	}
+	// The scratch directories of the same runs, so the age floor of the orphan
+	// sweep above holds them back no more than it does their worktrees.
+	for _, dir := range scratch {
+		if removing[dir.RunID] {
+			sweepable = append(sweepable, dir)
+		}
 	}
 	sweepRunWorktrees(p.WorktreesDir(), sweepable, "worktree_cleanup")
 	// A run the previous daemon was executing when it died never reached its

@@ -20,9 +20,9 @@ type Run struct {
 	Branch  string
 	HeadSHA string
 	BaseSHA string
-	// WorktreeDir is the directory this run's worktree was created in, resolved
 	// EvidenceDir is the recorded evidence directory; see SetRunEvidenceDir.
 	EvidenceDir *string
+	// WorktreeDir is the directory this run's worktree was created in, resolved
 	// once at run creation from the operator's configured placement (see
 	// internal/worktrees). Every consumer of an existing run's worktree reads
 	// it instead of re-deriving placement, so editing that configuration while

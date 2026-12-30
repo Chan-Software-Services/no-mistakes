@@ -272,6 +272,16 @@ func (s *mockPanicStep) Execute(_ *pipeline.StepContext) (*pipeline.StepOutcome,
 func startTestDaemonWithSteps(t *testing.T, sf StepFactory) (*paths.Paths, *db.DB) {
 	t.Helper()
 
+	p, d := newTestDaemonHome(t)
+	runTestDaemon(t, p, d, sf)
+	return p, d
+}
+
+// newTestDaemonHome prepares the home and database a test daemon runs on, for
+// a test that has to put something in them before the daemon starts.
+func newTestDaemonHome(t *testing.T) (*paths.Paths, *db.DB) {
+	t.Helper()
+
 	tmpDir, err := os.MkdirTemp("", "dtest")
 	if err != nil {
 		t.Fatal(err)
@@ -296,7 +306,6 @@ func startTestDaemonWithSteps(t *testing.T, sf StepFactory) (*paths.Paths, *db.D
 	}
 	t.Cleanup(func() { d.Close() })
 
-	runTestDaemon(t, p, d, sf)
 	return p, d
 }
 
