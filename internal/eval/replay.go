@@ -471,6 +471,9 @@ func replayConfig(c Case) (*config.Config, error) {
 	if err != nil {
 		return nil, fmt.Errorf("load captured global config: %w", err)
 	}
+	// The launcher takes a run from the directory a program starts in, and a
+	// replay is no gate run.
+	global.CommandLauncher = ""
 	repoBytes, err := os.ReadFile(filepath.Join(c.Dir, "config", "repo-config.yaml"))
 	if err != nil {
 		return nil, fmt.Errorf("read captured repo config: %w", err)

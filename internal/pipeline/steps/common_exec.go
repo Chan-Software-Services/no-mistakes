@@ -2,6 +2,7 @@ package steps
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -10,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/kunchenguid/no-mistakes/internal/git"
+	"github.com/kunchenguid/no-mistakes/internal/launcher"
 	"github.com/kunchenguid/no-mistakes/internal/pipeline"
 	"github.com/kunchenguid/no-mistakes/internal/safeurl"
 	"github.com/kunchenguid/no-mistakes/internal/scm"
@@ -333,24 +335,19 @@ func stepAuthConfigured(sctx *pipeline.StepContext, provider scm.Provider) bool 
 	return stepCmdIn(sctx, sctx.Ctx, dir, args[0], args[1:]...).Run() == nil
 }
 
-// runShellCommand executes a shell command and returns stdout+stderr, exit code, and error.
-// A non-zero exit code is not treated as an error - only exec failures return error.
-func runShellCommand(ctx context.Context, dir, cmdStr string) (string, int, error) {
-	return runShellCommandWithEnv(ctx, dir, nil, cmdStr)
-}
-
+// runStepShellCommand runs one command the repository's config names, through
+// the machine's command_launcher when there is one. Every such command starts
+// here.
 func runStepShellCommand(sctx *pipeline.StepContext, cmdStr string) (string, int, error) {
-	return runShellCommandWithProcessEnv(sctx.Ctx, sctx.WorkDir, stepEnvironment(sctx), cmdStr)
+	run := launcher.Run{Dir: sctx.WorkDir, Path: sctx.Config.CommandLauncher}
+	return runShellCommandWithProcessEnv(sctx.Ctx, sctx.WorkDir, stepEnvironment(sctx), run, cmdStr)
 }
 
-func runShellCommandWithEnv(ctx context.Context, dir string, env []string, cmdStr string) (string, int, error) {
-	if len(env) > 0 {
-		env = mergeEnv(env)
-	}
-	return runShellCommandWithProcessEnv(ctx, dir, env, cmdStr)
-}
-
-func runShellCommandWithProcessEnv(ctx context.Context, dir string, env []string, cmdStr string) (string, int, error) {
+// runShellCommandWithProcessEnv runs a shell command and returns its
+// stdout+stderr and exit code. A non-zero exit code is not an error: the error
+// is for a command that could not be started, a *launcher.RefusedError among
+// them.
+func runShellCommandWithProcessEnv(ctx context.Context, dir string, env []string, run launcher.Run, cmdStr string) (string, int, error) {
 	var cmd *exec.Cmd
 	if runtime.GOOS == "windows" {
 		cmd = exec.CommandContext(ctx, "cmd.exe", "/c", cmdStr)
@@ -362,7 +359,15 @@ func runShellCommandWithProcessEnv(ctx context.Context, dir string, env []string
 	if env != nil {
 		cmd.Env = env
 	}
+	if err := run.Wrap(cmd); err != nil {
+		return "", -1, err
+	}
 	out, err := shellenv.CombinedOutputShellCommand(cmd)
+	// A launcher's refusal is an exit code too, so it is read first.
+	var refused *launcher.RefusedError
+	if refusal := run.Refusal(cmd, err, string(out)); errors.As(refusal, &refused) {
+		return string(out), -1, refusal
+	}
 	if err != nil {
 		if ee, ok := err.(*exec.ExitError); ok {
 			return string(out), ee.ExitCode(), nil

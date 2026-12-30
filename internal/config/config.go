@@ -1214,6 +1214,12 @@ session_reuse: true
 # Options: debug, info, warn, error
 log_level: info
 
+# A program of yours that starts the project commands and the git of a run's
+# worktree, without forge and git logins in its environment (optional, global
+# only, one absolute path, not on Windows). The docs of the global config give
+# the contract it must meet.
+# command_launcher: /opt/example/bin/start-command
+
 # Override native agent binary paths (optional)
 # agent_path_override:
 #   claude: /usr/local/bin/claude

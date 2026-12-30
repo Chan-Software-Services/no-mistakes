@@ -6,9 +6,11 @@ import (
 	"path/filepath"
 	"runtime"
 	"testing"
+
+	"github.com/kunchenguid/no-mistakes/internal/launcher"
 )
 
-func TestRunShellCommandWithEnv_UsesShAndIgnoresUserShell(t *testing.T) {
+func TestRunShellCommandWithProcessEnv_UsesShAndIgnoresUserShell(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("Windows uses cmd.exe; SHELL is only honored on POSIX")
 	}
@@ -22,7 +24,7 @@ func TestRunShellCommandWithEnv_UsesShAndIgnoresUserShell(t *testing.T) {
 	t.Setenv("SHELL", shellPath)
 	t.Setenv("USER_SHELL_MARKER", marker)
 
-	output, exitCode, err := runShellCommandWithEnv(context.Background(), workDir, []string{"STEP_SPECIAL=from-step"}, "printf %s \"$STEP_SPECIAL\"")
+	output, exitCode, err := runShellCommandWithProcessEnv(context.Background(), workDir, mergeEnv([]string{"STEP_SPECIAL=from-step"}), launcher.Run{}, "printf %s \"$STEP_SPECIAL\"")
 	if err != nil {
 		t.Fatal(err)
 	}

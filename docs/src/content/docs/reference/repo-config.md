@@ -4,6 +4,7 @@ description: All fields for .no-mistakes.yaml.
 ---
 
 Per-repo configuration lives in `.no-mistakes.yaml` at the root of your repository.
+A repository cannot set [`command_launcher`](/no-mistakes/reference/global-config/#command_launcher), the program that the operator's global config may name to start the project's commands.
 
 :::caution[Security: gate-control fields are read from the default branch]
 `commands.*` and `gates[].command` execute arbitrary shell on the daemon host via `sh -c` / `cmd.exe /c`, and `agent` selects which process launches there (including ordered fallback lists, ACP aliases such as `cursor` and `devin`, and `acp:` targets) with the maintainer's credentials.

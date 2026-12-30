@@ -17,6 +17,7 @@ import (
 	"github.com/kunchenguid/no-mistakes/internal/db"
 	"github.com/kunchenguid/no-mistakes/internal/forgecontext"
 	"github.com/kunchenguid/no-mistakes/internal/git"
+	"github.com/kunchenguid/no-mistakes/internal/launcher"
 	"github.com/kunchenguid/no-mistakes/internal/pipeline"
 	"github.com/kunchenguid/no-mistakes/internal/pipeline/steps/internal/stepstest"
 	"github.com/kunchenguid/no-mistakes/internal/runenv"
@@ -109,7 +110,7 @@ func TestRunShellCommand(t *testing.T) {
 	dir := t.TempDir()
 
 	t.Run("success", func(t *testing.T) {
-		out, code, err := runShellCommand(context.Background(), dir, "echo hello")
+		out, code, err := runShellCommandWithProcessEnv(context.Background(), dir, nil, launcher.Run{}, "echo hello")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -122,7 +123,7 @@ func TestRunShellCommand(t *testing.T) {
 	})
 
 	t.Run("nonzero exit", func(t *testing.T) {
-		_, code, err := runShellCommand(context.Background(), dir, "exit 42")
+		_, code, err := runShellCommandWithProcessEnv(context.Background(), dir, nil, launcher.Run{}, "exit 42")
 		if err != nil {
 			t.Fatal(err)
 		}
