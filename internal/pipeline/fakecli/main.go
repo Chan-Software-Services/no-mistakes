@@ -51,6 +51,8 @@ func handleFakeCLI(mode string) {
 		fakeGlabHandler(args)
 	case "record-success":
 		fakeRecordSuccessHandler()
+	case "record-cwd":
+		fakeRecordCwdHandler()
 	case "git-passthrough":
 		fakeGitPassthroughHandler(args)
 	case "git-move-head-passthrough":
@@ -135,6 +137,24 @@ func fakeRecordSuccessHandler() {
 		}
 	}
 	os.Exit(0)
+}
+
+// fakeRecordCwdHandler notes in FAKE_CLI_CWD_LOG the directory it was started
+// in, with symlinks resolved, and prints nothing.
+func fakeRecordCwdHandler() {
+	dir, err := os.Getwd()
+	if err == nil {
+		dir, err = filepath.EvalSymlinks(dir)
+	}
+	if err != nil {
+		os.Exit(1)
+	}
+	f, err := os.OpenFile(os.Getenv("FAKE_CLI_CWD_LOG"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	if err != nil {
+		os.Exit(1)
+	}
+	defer f.Close()
+	fmt.Fprintln(f, dir)
 }
 
 func fakeGHHandler(args []string) {

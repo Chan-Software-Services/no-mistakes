@@ -124,6 +124,19 @@ func ShareGateRefs(ctx context.Context, bareDir string) (unlock func(), err erro
 	}
 }
 
+// HasReftables reports whether the gate at bareDir keeps reftable tables: it has
+// a reftable directory.
+func HasReftables(bareDir string) (bool, error) {
+	info, err := os.Stat(filepath.Join(bareDir, "reftable"))
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return info.IsDir(), nil
+}
+
 // RepairRefFormat names a gate's reftable format again where its config has
 // lost it: a `git init` that names no format, as an older no-mistakes runs over
 // a gate, drops extensions.refstorage and leaves the tables, after which git
@@ -132,11 +145,7 @@ func ShareGateRefs(ctx context.Context, bareDir string) (unlock func(), err erro
 // git needs both keys to read the tables. extensions.refstorage is written
 // last, so a repair that stops between the two is made again by the next call.
 func RepairRefFormat(ctx context.Context, bareDir string) (repaired bool, err error) {
-	tables, err := os.Stat(filepath.Join(bareDir, "reftable"))
-	if errors.Is(err, fs.ErrNotExist) || (err == nil && !tables.IsDir()) {
-		return false, nil
-	}
-	if err != nil {
+	if tables, err := HasReftables(bareDir); err != nil || !tables {
 		return false, err
 	}
 	config := filepath.Join(bareDir, "config")

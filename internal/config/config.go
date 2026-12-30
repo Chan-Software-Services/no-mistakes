@@ -226,7 +226,7 @@ type globalConfigRaw struct {
 	Agent                   agentList                    `yaml:"agent"`
 	ACPXPath                string                       `yaml:"acpx_path"`
 	ForgejoAXIPath          string                       `yaml:"forgejo_axi_path"`
-	CommandLauncher         *string                      `yaml:"command_launcher"`
+	CommandLauncher         yaml.Node                    `yaml:"command_launcher"`
 	ACPRegistryOverrides    map[string]string            `yaml:"acp_registry_overrides"`
 	AgentPathOverride       map[string]string            `yaml:"agent_path_override"`
 	AgentArgsOverride       map[string][]string          `yaml:"agent_args_override"`
@@ -2271,7 +2271,16 @@ func LoadGlobalFromBytes(data []byte) (*GlobalConfig, error) {
 	if raw.ForgejoAXIPath != "" {
 		cfg.ForgejoAXIPath = raw.ForgejoAXIPath
 	}
-	launcher, err := parseCommandLauncher(raw.CommandLauncher, runtime.GOOS)
+	// A node, not a *string: yaml leaves a pointer nil for a key written with no
+	// value, which would read as an absent key.
+	var writtenLauncher *string
+	if !raw.CommandLauncher.IsZero() {
+		writtenLauncher = new(string)
+		if err := raw.CommandLauncher.Decode(writtenLauncher); err != nil {
+			return nil, fmt.Errorf("parse global config: %w", err)
+		}
+	}
+	launcher, err := parseCommandLauncher(writtenLauncher, runtime.GOOS)
 	if err != nil {
 		return nil, err
 	}

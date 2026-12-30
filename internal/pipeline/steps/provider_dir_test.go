@@ -22,20 +22,19 @@ func recordProviderCLIs(t *testing.T, workDir string) (env []string, dirs func()
 	t.Helper()
 	binDir := t.TempDir()
 	log := filepath.Join(t.TempDir(), "dirs")
-	script := []byte("#!/bin/sh\npwd -P >> '" + log + "'\n")
-	paths := []string{filepath.Join(workDir, "tools", "forgejo-axi")}
 	for _, name := range []string{"gh", "glab", "az", "forgejo-axi", "tea"} {
-		paths = append(paths, filepath.Join(binDir, name))
+		linkTestBinary(t, binDir, name)
 	}
-	for _, path := range paths {
-		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(path, script, 0o755); err != nil {
-			t.Fatal(err)
-		}
+	toolsDir := filepath.Join(workDir, "tools")
+	if err := os.MkdirAll(toolsDir, 0o755); err != nil {
+		t.Fatal(err)
 	}
-	env = []string{"PATH=" + binDir + string(os.PathListSeparator) + os.Getenv("PATH")}
+	linkTestBinary(t, toolsDir, "forgejo-axi")
+	env = []string{
+		"PATH=" + binDir + string(os.PathListSeparator) + os.Getenv("PATH"),
+		"FAKE_CLI_MODE=record-cwd",
+		"FAKE_CLI_CWD_LOG=" + log,
+	}
 	return env, func() []string {
 		t.Helper()
 		data, err := os.ReadFile(log)
@@ -67,7 +66,7 @@ func filesGate(t *testing.T, origin string) string {
 
 func TestProviderCLIs_StartWhereTheGateAndTheLauncherSay(t *testing.T) {
 	if runtime.GOOS == "windows" {
-		t.Skip("the fake provider CLIs are shell scripts")
+		t.Skip("no gate on Windows keeps its refs as reftable, and the launcher is not supported there")
 	}
 	configHome := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(configHome, "tea"), 0o755); err != nil {
@@ -94,19 +93,20 @@ func TestProviderCLIs_StartWhereTheGateAndTheLauncherSay(t *testing.T) {
 		name       string
 		reftable   bool
 		launcher   string
+		noGate     bool
 		inForgeDir bool
 	}{
 		{name: "reftable gate", reftable: true, inForgeDir: true},
 		{name: "reftable gate with a launcher", reftable: true, launcher: "/opt/launch", inForgeDir: true},
 		{name: "files gate with a launcher", launcher: "/opt/launch", inForgeDir: true},
 		{name: "files gate without a launcher"},
-		{name: "no gate"},
+		{name: "no gate", noGate: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newGateRunFixture(t)
 			gate := f.gate
 			switch {
-			case tc.name == "no gate":
+			case tc.noGate:
 				gate = ""
 			case !tc.reftable:
 				gate = filesGate(t, f.upstream)

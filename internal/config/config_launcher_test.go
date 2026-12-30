@@ -17,6 +17,10 @@ func TestLoadGlobal_CommandLauncher(t *testing.T) {
 		{name: "value is trimmed", yaml: "command_launcher: \" /opt/launch \"\n", want: "/opt/launch"},
 		{name: "empty", yaml: "command_launcher: \"\"\n", wantErr: "invalid command_launcher: must not be empty; remove the key to start commands directly"},
 		{name: "blank", yaml: "command_launcher: \"  \"\n", wantErr: "invalid command_launcher: must not be empty"},
+		{name: "key with no value", yaml: "command_launcher:\n", wantErr: "invalid command_launcher: must not be empty"},
+		{name: "null", yaml: "command_launcher: ~\n", wantErr: "invalid command_launcher: must not be empty"},
+		{name: "only a comment", yaml: "command_launcher: # /opt/launch\n", wantErr: "invalid command_launcher: must not be empty"},
+		{name: "not a string", yaml: "command_launcher: [/opt/launch]\n", wantErr: "parse global config"},
 		{name: "relative", yaml: "command_launcher: bin/launch\n", wantErr: `invalid command_launcher "bin/launch": must be an absolute path`},
 		{name: "home is not expanded", yaml: "command_launcher: ~/x\n", wantErr: `invalid command_launcher "~/x": must be an absolute path`},
 	} {

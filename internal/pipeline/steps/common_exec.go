@@ -269,7 +269,11 @@ func providerDir(sctx *pipeline.StepContext) (string, error) {
 		return sctx.WorkDir, nil
 	}
 	if sctx.Config == nil || sctx.Config.CommandLauncher == "" {
-		if tables, err := os.Stat(filepath.Join(sctx.GateDir, "reftable")); err != nil || !tables.IsDir() {
+		tables, err := git.HasReftables(sctx.GateDir)
+		if err != nil {
+			return "", err
+		}
+		if !tables {
 			return sctx.WorkDir, nil
 		}
 	}
