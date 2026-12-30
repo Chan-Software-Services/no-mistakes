@@ -350,7 +350,7 @@ func TestPipeline_DocumentPlusLintIsOneAgentInvocation(t *testing.T) {
 	}
 
 	cfg := &config.Config{Agent: types.AgentClaude}
-	exec := pipeline.NewExecutor(database, paths.WithRoot(t.TempDir()), cfg, ag, []pipeline.Step{&DocumentStep{}, &LintStep{}}, nil)
+	exec := pipeline.NewExecutor(database, withGate(t, paths.WithRoot(t.TempDir()), repo.ID, workDir), cfg, ag, []pipeline.Step{&DocumentStep{}, &LintStep{}}, nil)
 	if err := exec.Execute(context.Background(), run, repo, workDir); err != nil {
 		t.Fatalf("execute: %v", err)
 	}

@@ -385,7 +385,7 @@ func TestDocumentStep_HangingAgentFailsRunAfterTimeout(t *testing.T) {
 	sctx := newTestContextWithDBRecords(t, ag, dir, baseSHA, headSHA, config.Commands{})
 	sctx.Config.AgentTimeout = 20 * time.Millisecond
 
-	exec := pipeline.NewExecutor(sctx.DB, paths.WithRoot(t.TempDir()), sctx.Config, ag, []pipeline.Step{&DocumentStep{}}, nil)
+	exec := pipeline.NewExecutor(sctx.DB, withGate(t, paths.WithRoot(t.TempDir()), sctx.Repo.ID, dir), sctx.Config, ag, []pipeline.Step{&DocumentStep{}}, nil)
 	if err := exec.Execute(context.Background(), sctx.Run, sctx.Repo, dir); err == nil {
 		t.Fatal("expected hanging document agent to fail the run")
 	}

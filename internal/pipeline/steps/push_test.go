@@ -22,14 +22,23 @@ func setupGateMirror(t *testing.T, sctx *pipeline.StepContext) string {
 	t.Helper()
 	nmHome := t.TempDir()
 	t.Setenv("NM_HOME", nmHome)
-	gateDir := paths.WithRoot(t.TempDir()).RepoDir(sctx.Repo.ID)
-	sctx.GateDir = gateDir
+	appPaths := withGate(t, paths.WithRoot(t.TempDir()), sctx.Repo.ID, sctx.WorkDir)
+	sctx.GateDir = appPaths.RepoDir(sctx.Repo.ID)
+	return sctx.GateDir
+}
+
+// withGate builds the repository's gate under appPaths and returns appPaths.
+// An executor computes a step's gate from its paths, so a test that runs a step
+// through one needs the gate there for the step's remote git.
+func withGate(t *testing.T, appPaths *paths.Paths, repoID, workDir string) *paths.Paths {
+	t.Helper()
+	gateDir := appPaths.RepoDir(repoID)
 	if err := os.MkdirAll(filepath.Dir(gateDir), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	gitCmd(t, filepath.Dir(gateDir), "init", "--bare", filepath.Base(gateDir))
-	lendWorktreeToGate(t, sctx.WorkDir, gateDir)
-	return gateDir
+	lendWorktreeToGate(t, workDir, gateDir)
+	return appPaths
 }
 
 // lendWorktreeToGate lets a gate built as a repository of its own stand for the
