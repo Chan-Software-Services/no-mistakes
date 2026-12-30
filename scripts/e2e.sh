@@ -30,12 +30,13 @@ set -u
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT" || exit 1
 
-# The whole suite's cap is sized for a busy machine: ./internal/e2e takes 435s
-# on CI and 2.4 times that on a loaded 7-core machine, about 1044s. CI does not
-# use it, since it runs shards. A shard's cap covers each of its go test
-# processes: its share of ./internal/e2e, which is about a third of the
-# package with three shards, and on shard 1 the steps packages.
-WHOLE_TIMEOUT=1800s
+# The whole suite's cap only has to end a hung run, so it is sized at twice a
+# slow one: ./internal/e2e takes 435s on CI and took 6708s on a 2-core machine
+# that other work shared. CI does not use it, since it runs shards. A shard's
+# cap covers each of its go test processes: its share of ./internal/e2e, which
+# is about a third of the package with three shards, and on shard 1 the steps
+# packages.
+WHOLE_TIMEOUT=13800s
 SHARD_TIMEOUT=480s
 E2E_PKGS=./internal/e2e/...
 STEPS_PKGS=./internal/pipeline/steps/...
