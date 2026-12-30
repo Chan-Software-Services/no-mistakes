@@ -48,8 +48,8 @@ func mutatesPipelineControl(cmd *cobra.Command) bool {
 	}
 }
 
-// repairsDaemon reports whether cmd is a way out of a daemon that does not
-// answer, and so must not depend on its answer.
+// repairsDaemon reports whether cmd manages the daemon itself, and so must not
+// be refused here because the daemon does not answer.
 func repairsDaemon(cmd *cobra.Command) bool {
 	switch cmd.CommandPath() {
 	case "no-mistakes daemon start", "no-mistakes daemon stop", "no-mistakes daemon restart",

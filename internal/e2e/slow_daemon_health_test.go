@@ -16,8 +16,8 @@ import (
 	"github.com/kunchenguid/no-mistakes/internal/types"
 )
 
-// slowHealthReply is longer than a command may give a daemon to answer when it
-// has no listener to wait on, and far shorter than the wait for one it has.
+// slowHealthReply is far shorter than the 10 seconds a daemon that took the
+// connection gets to answer.
 const slowHealthReply = time.Second
 
 // holdHealthReplies stands in front of the running daemon's socket and holds

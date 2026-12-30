@@ -60,7 +60,7 @@ If the PID file points at a process that's no longer running, remove it and run 
 This error always means a genuinely live daemon: the lock it reports cannot go stale (see [Daemon & Worktrees](/no-mistakes/concepts/daemon/) for the singleton-lock model).
 Manage that daemon with `no-mistakes daemon status` and `no-mistakes daemon stop` instead of deleting the lock file - deleting the file does not release the lock and only weakens the guard.
 
-If the socket exists and the process is running but stuck or unresponsive, commands fail with `the daemon did not answer and may still be running` instead of starting a second daemon.
+If the socket exists and the process is running but stuck or unresponsive, commands that need a running daemon fail with `the daemon did not answer and may still be running` instead of starting a second daemon.
 The connection wait is bounded by [`daemon_connect_timeout`](/no-mistakes/reference/global-config/#daemon_connect_timeout), and the health reply that follows by 10 seconds.
 `no-mistakes daemon start` refuses over such a daemon too, so stop it first; [Daemon & Worktrees](/no-mistakes/concepts/daemon/#starting-and-stopping) owns how `daemon stop` ends a daemon that does not answer:
 

@@ -52,7 +52,7 @@ func stopSilentDaemon(t *testing.T, h *Harness, args ...string) {
 }
 
 // A daemon that takes connections and never answers is not one that is not
-// running: nothing is started over it, and only `daemon stop` ends it.
+// running: `daemon start` starts nothing over it, and `daemon stop` ends it.
 func TestSilentDaemon(t *testing.T) {
 	t.Run("daemon stop", func(t *testing.T) {
 		h := NewHarness(t, SetupOpts{Agent: "claude", Scenario: axiScenario(t)})
