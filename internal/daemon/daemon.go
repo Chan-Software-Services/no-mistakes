@@ -470,7 +470,7 @@ func recoverOnStartup(d *db.DB, p *paths.Paths, mgr *RunManager, layout *worktre
 	logStartupPhase("orphan_processes", orphanProcStarted)
 
 	worktreeStarted := time.Now()
-	cleanupOrphanWorktrees(d, p, leftover, scratch...)
+	cleanupOrphanWorktrees(d, p, leftover, scratch)
 	logStartupPhase("worktree_cleanup", worktreeStarted)
 
 	// Evidence is reaped after stale-run recovery for the same reason worktrees
@@ -809,7 +809,7 @@ func reportUnusableWorktreeRoots(d *db.DB, layout *worktrees.Layout) {
 // pass runs before the daemon binds its socket, against the startup budget. A
 // crash that leaves several directories behind would otherwise make the daemon
 // slower to start the more there is to clean up.
-func cleanupOrphanWorktrees(d *db.DB, p *paths.Paths, leftover []db.RunWorktree, scratch ...procreap.Worktree) {
+func cleanupOrphanWorktrees(d *db.DB, p *paths.Paths, leftover []db.RunWorktree, scratch []procreap.Worktree) {
 	ctx := context.Background()
 	removable, repoDirs := defaultTreeOrphanWorktrees(d, p)
 	removable = append(removable, recordedOrphanWorktrees(d, p, leftover)...)

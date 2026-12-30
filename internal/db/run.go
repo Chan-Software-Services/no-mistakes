@@ -785,8 +785,7 @@ type RunEvidence struct {
 }
 
 // RunEvidenceDirs returns every run's recorded evidence directory, newest
-// first. Run rows are never pruned, so a caller that pays per entry bounds what
-// it does with them.
+// first. Run rows are never pruned, so the result grows with run history.
 func (d *DB) RunEvidenceDirs() ([]RunEvidence, error) {
 	rows, err := d.sql.Query(`SELECT id, repo_id, COALESCE(evidence_dir, '') FROM runs ORDER BY created_at DESC, id DESC`)
 	if err != nil {
