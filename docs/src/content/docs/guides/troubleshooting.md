@@ -60,14 +60,16 @@ If the PID file points at a process that's no longer running, remove it and run 
 This error always means a genuinely live daemon: the lock it reports cannot go stale (see [Daemon & Worktrees](/no-mistakes/concepts/daemon/) for the singleton-lock model).
 Manage that daemon with `no-mistakes daemon status` and `no-mistakes daemon stop` instead of deleting the lock file - deleting the file does not release the lock and only weakens the guard.
 
-If the socket exists and the process is running but stuck or unresponsive, `no-mistakes` bounds the connection wait with [`daemon_connect_timeout`](/no-mistakes/reference/global-config/#daemon_connect_timeout) and fails fast with an error naming the socket path instead of silently starting a second daemon. Restart the stuck daemon:
+If the socket exists and the process is running but stuck or unresponsive, commands fail with `the daemon did not answer and may still be running` instead of starting a second daemon.
+The connection wait is bounded by [`daemon_connect_timeout`](/no-mistakes/reference/global-config/#daemon_connect_timeout), and the health reply that follows by 10 seconds.
+`no-mistakes daemon start` refuses over such a daemon too, so stop it first; [Daemon & Worktrees](/no-mistakes/concepts/daemon/#starting-and-stopping) owns how `daemon stop` ends a daemon that does not answer:
 
 ```sh
 no-mistakes daemon stop
 no-mistakes daemon start
 ```
 
-If the socket file exists but nothing answers at all (a dead socket left behind by an unclean exit, e.g. a crash or `SIGKILL`), commands that ensure the daemon is running (`no-mistakes`, `init`, `attach`, `rerun`, `axi run`, `axi respond`) now fail fast with a `connect to daemon socket` error instead of silently starting a replacement daemon. The error message itself includes a `(run 'no-mistakes daemon start' to recover)` hint - run `no-mistakes daemon start` directly to recover, since it self-heals past a dead socket and starts a fresh daemon.
+If the socket file exists but nothing is listening on it (a dead socket left behind by an unclean exit, e.g. a crash or `SIGKILL`), commands that ensure the daemon is running (`no-mistakes`, `init`, `attach`, `rerun`, `axi run`, `axi respond`) now fail fast with a `connect to daemon socket` error instead of silently starting a replacement daemon. The error message itself includes a `(run 'no-mistakes daemon start' to recover)` hint - run `no-mistakes daemon start` directly to recover, since it self-heals past a dead socket and starts a fresh daemon.
 
 ### "configured worktree placement is unusable"
 

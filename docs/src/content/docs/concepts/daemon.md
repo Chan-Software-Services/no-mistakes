@@ -56,10 +56,13 @@ no-mistakes update
 `no-mistakes update` stops and starts the daemon when it is running, or when stale daemon artifacts exist, so the new executable is used.
 It prefers the managed service path and falls back to a detached daemon if service startup is unavailable or fails.
 If pending or running pipeline runs exist, `update` refuses to restart the daemon by default and prints each active run's ID, status, branch, and short head SHA. Pass `--force` to restart the daemon anyway and accept that those runs may fail; `-y`/`--yes` does not bypass this guard.
-If the daemon is already running from a different executable path, update still prompts before replacing it; `-y`/`--yes` answers that prompt non-interactively.
+If the daemon is already running from a different executable path, or it does not answer and its executable path differs, update still prompts before replacing it; `-y`/`--yes` answers that prompt non-interactively.
 If the daemon executable path cannot be determined, the update aborts before replacing anything.
 
 `no-mistakes daemon stop` and `no-mistakes daemon restart` apply the same guard: if pending or running pipeline runs exist, each refuses by default and lists the active runs, and each takes its own `--force` to proceed anyway.
+The runs are read from the database, so the guard holds for a daemon that does not answer.
+When the database cannot be read, both refuse without `--force`, saying they cannot tell whether runs are active, and with `--force` they warn and go on.
+With an unreadable database, every gate under `NM_HOME` counts as registered for the containment rule below, so a step's own worktree is still refused.
 That `--force` override is available only to an ordinary top-level caller. A
 process descended from an active validation-step agent cannot start, stop,
 restart, or update the daemon; recursive containment refuses the command before
@@ -67,7 +70,16 @@ any lifecycle mutation, with no `--force` or `--yes` bypass.
 Every invocation of `daemon stop`, `daemon restart`, or `update` - forced or not - logs the caller's PID, parent PID, and parent command line to `~/.no-mistakes/logs/cli.log` so a later incident can identify which agent or process triggered it.
 
 The daemon writes an identity record to `~/.no-mistakes/daemon.pid` and listens on a Unix socket at `~/.no-mistakes/socket`. On Windows, it uses a localhost TCP listener and a protected endpoint file at the same path. CLI clients bound how long they wait for that socket to accept a connection with `daemon_connect_timeout` (default `3s`, override with `NM_DAEMON_CONNECT_TIMEOUT`), so a daemon process that is alive but stuck fails the connection instead of hanging the caller; see [Troubleshooting](/no-mistakes/guides/troubleshooting/#check-for-stale-artifacts).
-Commands that ensure the daemon is running (`no-mistakes`, `init`, `attach`, `rerun`, `axi run`, `axi respond`) also fail fast rather than silently starting a replacement daemon when the socket file exists but nothing answers at all, such as a dead socket left behind by an unclean exit; `no-mistakes daemon start` self-heals past that case.
+Commands that ensure the daemon is running (`no-mistakes`, `init`, `attach`, `rerun`, `axi run`, `axi respond`) also fail fast rather than silently starting a replacement daemon when the socket file exists but nothing is listening on it, such as a dead socket left behind by an unclean exit; `no-mistakes daemon start` self-heals past that case.
+
+Once the socket has accepted a connection, the daemon has 10 seconds to answer the health check.
+A missing socket, or one nothing is listening on, is answered at once, without that wait.
+A daemon that does not answer in time may still be running, so it is never treated as one that is not running.
+`daemon start`, and the commands that ensure the daemon is running, fail saying the daemon did not answer, and start and kill nothing.
+`no-mistakes`'s status views (`axi`, `status`, `doctor`) show it as `not answering`, and `axi abort --run` fails without reporting the run's stored state as final.
+Commands that need the daemon to classify where they are called from refuse; `daemon start`, `daemon stop`, `daemon restart` and `update` classify the caller locally instead, so the daemon can still be recovered.
+To recover, run `no-mistakes daemon stop`: when the shutdown request gets no reply, it waits for the process to exit and then ends it by its recorded process ID, after checking that the ID still belongs to that daemon.
+A process that fails that check is never killed, and the error says what was found.
 After accepting a shutdown request, `daemon stop` waits for the daemon process itself to exit before returning success. Losing IPC health is not enough because the listener closes near the start of shutdown, while the singleton lock and other process-owned resources are released only at process exit. `daemon restart` uses the same complete-stop handoff before starting the replacement, so the old and new processes do not contend for the root.
 
 Process launch and daemon readiness are separate states. After taking the singleton lock, the daemon publishes its PID before exclusive crash recovery begins, but startup is not successful until the IPC server returns a real health response. `daemon start` allows up to 45 seconds for cold environment setup and recovery, reports a child that exits before readiness promptly, and never treats the PID file or a bound socket as proof that the daemon is ready. If detached startup times out, the command kills and reaps that child before returning; if managed startup fails, it cleans up the managed attempt before trying the detached fallback and preserves both errors when both paths fail.
