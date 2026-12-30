@@ -15,7 +15,8 @@ import (
 )
 
 // serveSilentDaemon holds p's socket like a stuck daemon: it takes each
-// connection and answers only the first healthReplies health checks.
+// connection and, of the health checks, answers only the first healthReplies.
+// It answers every gate-context request.
 func serveSilentDaemon(t *testing.T, p *paths.Paths, healthReplies int32) {
 	t.Helper()
 	release := make(chan struct{})

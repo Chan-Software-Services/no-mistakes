@@ -62,8 +62,9 @@ type Inspector struct {
 	DB        *db.DB
 	Paths     *paths.Paths
 	ParentPID func(int) (int, error)
-	// RegistryUnreadable takes every gate directly under this root for a
-	// registered one, for a caller with no database to verify it against.
+	// RegistryUnreadable takes every gate directly under this root's repos
+	// directory for a registered one, for a caller with no database to verify
+	// it against.
 	RegistryUnreadable bool
 }
 

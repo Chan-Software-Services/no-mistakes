@@ -62,7 +62,7 @@ If the daemon executable path cannot be determined, the update aborts before rep
 `no-mistakes daemon stop` and `no-mistakes daemon restart` apply the same guard: if pending or running pipeline runs exist, each refuses by default and lists the active runs, and each takes its own `--force` to proceed anyway.
 The runs are read from the database, so the guard holds for a daemon that does not answer.
 When the database cannot be read, both refuse without `--force`, saying they cannot tell whether runs are active, and with `--force` they warn and go on.
-With an unreadable database, every gate under `NM_HOME` counts as registered for the containment rule below.
+While no daemon answers and the database cannot be read, `daemon start`, `daemon stop`, `daemon restart` and `update` count every gate under `NM_HOME` as registered for the containment rule below.
 That `--force` override is available only to an ordinary top-level caller. A
 process descended from an active validation-step agent cannot start, stop,
 restart, or update the daemon; recursive containment refuses the command before
