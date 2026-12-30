@@ -89,7 +89,7 @@ func assertGateKeepsReftable(t *testing.T, h *Harness, when string) {
 		return
 	}
 	gateDir := filepath.Join(h.NMHome, "repos", h.repoID()+".git")
-	out, err := h.runGit(t.Context(), gateDir, "rev-parse", "--show-ref-format")
+	out, err := h.runGit(t.Context(), gateDir, "--git-dir="+gateDir, "rev-parse", "--show-ref-format")
 	if err != nil {
 		t.Fatalf("gate ref format %s: %v\n%s", when, err, out)
 	}

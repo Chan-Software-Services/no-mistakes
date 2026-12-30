@@ -99,7 +99,7 @@ It keeps them as files on Git before 2.48 and on Windows.
 
 A program that opens the repository by itself or by a library, instead of running `git`, reads a reftable gate only if it knows reftable.
 That goes for a project's tool, an agent, or a client that uses the gate's path.
-So does another Git than the gate's when it is older than 2.45: a client's Git that serves its own push by the gate's path, or one that a project command brings.
+A Git older than 2.45 cannot read it either, when it is not the one No-mistakes runs: a client's Git that serves its own push by the gate's path, or one that a project command brings.
 
 ### Private mirror reconciliation
 
@@ -167,7 +167,7 @@ agent edit files, and commit fixes. Your day-to-day working tree stays clean.
 
 ## Changes that need no setting
 
-These hold for every installation, and no setting turns them off.
+No setting turns these off; they hold wherever a gate keeps its refs as reftable.
 
 1. A program that opens the repository by itself or by a library, instead of running `git`, works only if it knows reftable.
    That goes for a project's own tool and for a real agent in a run's worktree, and for a client that fetches from the gate or pushes to it by its path.

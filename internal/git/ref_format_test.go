@@ -88,10 +88,10 @@ func pushMain(t *testing.T, bare string) string {
 func TestInitBareKeepsTheRefFormat(t *testing.T) {
 	skipWithoutReftable(t)
 
-	for _, format := range []string{"reftable", "files"} {
-		other := "files"
-		if format == "files" {
-			other = "reftable"
+	for _, format := range []string{refFormatReftable, refFormatFiles} {
+		other := refFormatFiles
+		if format == refFormatFiles {
+			other = refFormatReftable
 		}
 		for _, tc := range []struct {
 			name string
@@ -111,7 +111,7 @@ func TestInitBareKeepsTheRefFormat(t *testing.T) {
 				}
 				ctx := context.Background()
 				bare := filepath.Join(t.TempDir(), "gate.git")
-				if format == "reftable" {
+				if format == refFormatReftable {
 					if err := InitBare(ctx, bare); err != nil {
 						t.Fatal(err)
 					}
@@ -157,7 +157,7 @@ func TestInitBareLeavesOutTheReferenceBackend(t *testing.T) {
 	skipWithoutReftable(t)
 	record := filepath.Join(t.TempDir(), "init-env")
 	standInGit(t, fmt.Sprintf(`[ "$1" = init ] && env > '%s'`, record))
-	t.Setenv("GIT_REFERENCE_BACKEND", "files")
+	t.Setenv("GIT_REFERENCE_BACKEND", refFormatFiles)
 
 	bare := filepath.Join(t.TempDir(), "gate.git")
 	if err := InitBare(context.Background(), bare); err != nil {
@@ -174,8 +174,8 @@ func TestInitBareLeavesOutTheReferenceBackend(t *testing.T) {
 	if err := os.Unsetenv("GIT_REFERENCE_BACKEND"); err != nil {
 		t.Fatal(err)
 	}
-	if got := refFormat(t, bare); got != "reftable" {
-		t.Fatalf("ref format = %q, want reftable", got)
+	if got := refFormat(t, bare); got != refFormatReftable {
+		t.Fatalf("ref format = %q, want %s", got, refFormatReftable)
 	}
 }
 
@@ -392,7 +392,7 @@ func TestRepairRefFormat(t *testing.T) {
 			if tc.stopped {
 				run(t, bare, "git", "config", "--file", "config", "core.repositoryformatversion", "1")
 			}
-			if got := refFormat(t, bare); got != "files" {
+			if got := refFormat(t, bare); got != refFormatFiles {
 				t.Fatalf("the plain init left the format %q, so there is nothing to repair", got)
 			}
 
@@ -401,8 +401,8 @@ func TestRepairRefFormat(t *testing.T) {
 				t.Fatalf("RepairRefFormat = %v, %v, want a repair", repaired, err)
 			}
 
-			if got := refFormat(t, bare); got != "reftable" {
-				t.Fatalf("ref format = %q, want reftable", got)
+			if got := refFormat(t, bare); got != refFormatReftable {
+				t.Fatalf("ref format = %q, want %s", got, refFormatReftable)
 			}
 			if got := run(t, bare, "git", "--git-dir=.", "for-each-ref"); got != refs {
 				t.Fatalf("refs = %q, want %q", got, refs)
@@ -423,7 +423,7 @@ func TestRepairRefFormat(t *testing.T) {
 		})
 	}
 
-	for _, format := range []string{"reftable", "files"} {
+	for _, format := range []string{refFormatReftable, refFormatFiles} {
 		t.Run("a sound "+format+" gate is left alone", func(t *testing.T) {
 			bare := filepath.Join(t.TempDir(), "gate.git")
 			initGateOfFormat(t, bare, format)

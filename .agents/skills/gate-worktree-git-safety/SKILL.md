@@ -33,7 +33,7 @@ metadata:
   A worktree whose working directory or `.git` file is already gone is therefore refused and stays registered.
 - The creation order, on a gate whose `extensions.refstorage` is unset, `files` or `reftable`, closes both windows of `git worktree add` and must stay.
   Resolve the common directory, the commit (`<rev>^{commit}`) and the absolute path before anything is written, and refuse a path that exists and is not an empty directory, as git does.
-  Stage the entry out of git's sight under `<common dir>/no-mistakes-new-worktrees/`: `locked` (`creatingWorktreeLockReason`), `commondir` (`../..`), `HEAD` (the commit, a detached HEAD as a files-format file), `gitdir.pending` (the future `gitdir`, a real path with forward slashes), and, when `extensions.worktreeConfig` is on, the gate's `config.worktree` without `core.bare` and `core.worktree`, which is what carries the pinned `core.hookspath` into the worktree and keeps the gate's `core.bare=true` out of it (`IsolateHooksPath` relies on that, as with git's own add).
+  Stage the entry out of git's sight under `<common dir>/no-mistakes-new-worktrees/`: `locked` (`creatingWorktreeLockReason`), `commondir` (`../..`), `HEAD` (the commit, a detached HEAD as a files-format file; a reftable gate differs, see below), `gitdir.pending` (the future `gitdir`, a real path with forward slashes), and, when `extensions.worktreeConfig` is on, the gate's `config.worktree` without `core.bare` and `core.worktree`, which is what carries the pinned `core.hookspath` into the worktree and keeps the gate's `core.bare=true` out of it (`IsolateHooksPath` relies on that, as with git's own add).
   Rename it into `worktrees/<id>`, complete, locked and unlisted: `<id>` is git's naming (the base name with everything outside `[A-Za-z0-9._-]` made `-`, then `<id>1` to `<id>999` while taken, since a removed worktree's leftover holds its name for a minute), and every candidate is `Lstat`ed first because a rename replaces an empty directory.
   `worktrees/` is made again right before each rename, and again (a bounded number of times) when the rename failed because it is gone, since the same prune deletes `worktrees/` whenever it is empty, as on a gate's first run.
   Then make the working directory and its `.git` file, check out with `git --git-dir=<admin> --work-tree=<wt> reset --hard --no-recurse-submodules` (the repository named, never discovered), list by renaming `gitdir.pending` to `gitdir`, and unlock.
@@ -54,7 +54,7 @@ metadata:
 
 - A gate is made and re-initialized only through `git.InitBare` or `git.InitBareWith`, never a `git init` of its own.
   A new gate is reftable on Git 2.48 or newer outside Windows (`ReftableSupported`), and an existing one keeps its format.
-  The format is always named (`--ref-format`), since a `git init` naming none lets a default decide: it drops `extensions.refstorage` from a reftable gate, which then shows no refs.
+  The format is named (`--ref-format`) on git 2.44 or newer, since a `git init` naming none lets a default decide: it drops `extensions.refstorage` from a reftable gate, which then shows no refs.
   `GIT_REFERENCE_BACKEND` comes before the option, so that `git init` runs without it.
 - `RepairRefFormat` restores such a gate, as an older no-mistakes leaves it; a sound gate costs it no git process.
 - `<gate>/no-mistakes-refs.lock` keeps those who write a gate's refs without the daemon (`ShareGateRefs`) apart from a rewrite of the gate (`LockGateRefs`).

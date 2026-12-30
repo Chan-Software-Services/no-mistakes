@@ -59,8 +59,9 @@ const maxWorktreesDirRecreations = 100
 //
 // So the entry is staged under newWorktreeStaging, holding the lock file, its
 // commondir, its HEAD and its future gitdir file (worktreeAdminGitdirPending),
-// with its own ref stack on a reftable repository (stageRefs), renamed into worktrees/, checked out through its named git directory, then
-// listed by renaming gitdir.pending to gitdir, and unlocked.
+// with its own ref stack on a reftable repository (stageRefs), renamed into
+// worktrees/, checked out through its named git directory, then listed by
+// renaming gitdir.pending to gitdir, and unlocked.
 //
 // A wtPath that exists and is not an empty directory is refused untouched. A
 // creation that fails part way, a cancelled context included, undoes what it

@@ -9,6 +9,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/kunchenguid/no-mistakes/internal/testgit"
 )
 
 // worktreeAddFixture is a repository to add worktrees to (a bare gate, or a
@@ -21,8 +23,8 @@ type worktreeAddFixture struct {
 }
 
 // newBareWorktreeAddFixture is a bare gate keeping its refs in format that a
-// working repository pushed its commit to, as main. setup, when not nil, runs on the working repository
-// before its commit.
+// working repository pushed its commit to, as main. setup, when not nil, runs on
+// the working repository before its commit.
 func newBareWorktreeAddFixture(t *testing.T, format string, setup func(work string)) *worktreeAddFixture {
 	t.Helper()
 	f := &worktreeAddFixture{ctx: context.Background(), branch: "main"}
@@ -438,7 +440,11 @@ func TestWorktreeAddOnAReftableGate(t *testing.T) {
 // the same time, over the one ref stack a reftable gate shares between them.
 func TestConcurrentRunsShareAReftableGate(t *testing.T) {
 	skipWithoutReftable(t)
+	// Auto-maintenance detaches and can outlive the test's temp directory. A
+	// receive-pack that a push starts does not see the keys in the environment.
+	testgit.TurnOffAutoMaintenance(t)
 	f := newBareWorktreeAddFixture(t, refFormatReftable, nil)
+	testgit.TurnOffRepoAutoMaintenance(t, f.repo)
 	upstream := initTestRepo(t)
 	base := t.TempDir()
 

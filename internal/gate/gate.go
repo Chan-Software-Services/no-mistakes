@@ -194,13 +194,13 @@ func validateForkRouting(ctx context.Context, upstreamURL, forkURL string) error
 func provisionGate(ctx context.Context, bareDir, absRoot, upstreamURL, reposDir string, refresh bool) error {
 	// Create the bare repo and configure it under one hold of the gate's ref
 	// lock. git init --bare keeps an existing one.
-	created := false
+	configuring := false
 	err := git.InitBareWith(ctx, bareDir, func() error {
-		created = true
+		configuring = true
 		return configureGate(ctx, bareDir, upstreamURL)
 	})
 	if err != nil {
-		if !created {
+		if !configuring {
 			return fmt.Errorf("create bare repo: %w", err)
 		}
 		return err
