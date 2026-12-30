@@ -438,6 +438,17 @@ func TestResumeRecoveredRunSweepsWorktreeProcessesBeforeRemoval(t *testing.T) {
 	leakedPID := startOrphanInWorktree(t, wtDir)
 	operatorPID := startOrphanInWorktree(t, filepath.Join(root, "scratch-checkout"))
 
+	// The evidence root moved while the daemon was down: the row names the
+	// directory the run started with, the configuration the one it resumed with.
+	cfg := config.Merge(config.DefaultGlobalConfig(), &config.RepoConfig{})
+	cfg.Test.Evidence.LocalRoot = filepath.Join(t.TempDir(), "resumed-root")
+	recorded := filepath.Join(t.TempDir(), "started-root", run.ID)
+	if err := d.SetRunEvidenceDir(run.ID, recorded); err != nil {
+		t.Fatal(err)
+	}
+	recordedPID := startOrphanInWorktree(t, filepath.Join(recorded, evidence.ScratchDirName))
+	resumedPID := startOrphanInWorktree(t, filepath.Join(p.RunEvidenceDir(cfg.Test.Evidence.LocalRoot, run.ID), evidence.ScratchDirName))
+
 	stored, err := d.GetRun(run.ID)
 	if err != nil {
 		t.Fatal(err)
@@ -448,7 +459,7 @@ func TestResumeRecoveredRunSweepsWorktreeProcessesBeforeRemoval(t *testing.T) {
 		repo:    repo,
 		workDir: wtDir,
 		gateDir: p.RepoDir(repo.ID),
-		cfg:     config.Merge(config.DefaultGlobalConfig(), &config.RepoConfig{}),
+		cfg:     cfg,
 		agent:   agent.NewNoop(),
 		steps:   []pipeline.Step{&mockPassStep{name: types.StepReview}},
 	})
@@ -456,6 +467,12 @@ func TestResumeRecoveredRunSweepsWorktreeProcessesBeforeRemoval(t *testing.T) {
 
 	if !pidGone(leakedPID) {
 		t.Fatalf("orphan %d in a resumed run's worktree survived its cleanup", leakedPID)
+	}
+	if !pidGone(recordedPID) {
+		t.Errorf("orphan %d in the scratch directory the run recorded survived its cleanup", recordedPID)
+	}
+	if !pidGone(resumedPID) {
+		t.Errorf("orphan %d in the scratch directory under the root the run resumed with survived its cleanup", resumedPID)
 	}
 	if !processIsAlive(operatorPID) {
 		t.Errorf("cleanup signalled %d in the operator's own directory", operatorPID)
@@ -591,6 +608,12 @@ func TestSweepRunProcessesSparesEverythingOutsideTheRunsOwnDirectories(t *testin
 	}
 	inScratch := startOrphanInWorktree(t, scratch("run1"))
 	belowScratch := startOrphanInWorktree(t, filepath.Join(scratch("run1"), "app", "dist"))
+	// Where a blank and a relative evidence directory would point, were either
+	// resolved against the working directory.
+	cwd := t.TempDir()
+	t.Chdir(cwd)
+	spared["where a blank evidence directory would point"] = startOrphanInWorktree(t, filepath.Join(cwd, evidence.ScratchDirName))
+	spared["where a relative evidence directory would point"] = startOrphanInWorktree(t, filepath.Join(cwd, "relative", evidence.ScratchDirName))
 
 	for _, runID := range []string{"run3", "run4", "run5"} {
 		m.sweepRunProcesses("repo1", runID, p.WorktreeDir("repo1", runID), "", "relative", filepath.Join(root, runID))
