@@ -152,7 +152,7 @@ Follow-up review passes use the history to avoid re-reporting user-ignored findi
 
 ### Pipeline HEAD continuity
 
-At entry to every repository gate and every core step from Test through CI, no-mistakes compares the live worktree `HEAD` with the pipeline-recorded head. An equal head or a pipeline-descendant commit continues. A backward reset, divergent sibling, or unverifiable relationship fails the run before that step does any of its own work, including for steps that would not create a commit. The one thing that runs first is the CI step undoing a merge or rebase that an interrupted attempt left in the worktree.
+At entry to every repository gate and every core step from Test through CI, no-mistakes compares the live worktree `HEAD` with the pipeline-recorded head. An equal head or a pipeline-descendant commit continues. A backward reset, divergent sibling, or unverifiable relationship stops that step before it does any of its own work, including for steps that would not create a commit. The one thing that runs first is the CI step undoing a merge or rebase that an interrupted attempt left in the worktree. A failed check fails the run, except when the CI step is retrying a repair that a protected-path refusal held back, where the run parks for approval.
 
 ## Test
 
