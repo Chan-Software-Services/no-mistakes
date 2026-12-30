@@ -829,8 +829,8 @@ func startOrphanInWorktree(t *testing.T, dir string) int {
 	return pid
 }
 
-// spawnOrphan is startOrphanInWorktree for a caller off the test's goroutine;
-// that caller ends the process.
+// spawnOrphan is the part of startOrphanInWorktree that is safe off the test's
+// goroutine. It registers no cleanup, so the test has to end the process.
 func spawnOrphan(dir string) (int, error) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return 0, err
