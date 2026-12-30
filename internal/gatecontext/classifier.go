@@ -62,6 +62,9 @@ type Inspector struct {
 	DB        *db.DB
 	Paths     *paths.Paths
 	ParentPID func(int) (int, error)
+	// RegistryUnreadable takes every gate directly under this root for a
+	// registered one, for a caller with no database to verify it against.
+	RegistryUnreadable bool
 }
 
 // Inspect classifies a caller without mutating repositories, runs, refs,
@@ -213,7 +216,7 @@ func (i Inspector) registeredManagedCommonDir(commonDir string) (string, bool, e
 	}
 	id := strings.TrimSuffix(base, ".git")
 	if i.DB == nil {
-		return "", false, nil
+		return id, i.RegistryUnreadable, nil
 	}
 	repo, err := i.DB.GetRepo(id)
 	if err != nil {

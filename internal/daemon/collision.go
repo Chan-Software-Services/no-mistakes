@@ -7,6 +7,7 @@ import (
 	"os"
 	"strings"
 
+	"github.com/kunchenguid/no-mistakes/internal/ipc"
 	"github.com/kunchenguid/no-mistakes/internal/paths"
 )
 
@@ -173,7 +174,11 @@ func reconcileCollidingDaemons(p *paths.Paths) error {
 	}
 
 	for _, m := range matches {
-		if alive, _ := daemonHealthCheck(paths.WithRoot(m.root)); alive {
+		alive, healthErr := daemonHealthCheck(paths.WithRoot(m.root))
+		if ipc.IsUnanswered(healthErr) {
+			return fmt.Errorf("daemon process %d already serves this root: %w", m.pid, healthErr)
+		}
+		if alive {
 			slog.Info("daemon already running under alternate root path", "pid", m.pid, "root", m.root)
 			return fmt.Errorf("%w (pid %d)", errDaemonCollisionHealthy, m.pid)
 		}

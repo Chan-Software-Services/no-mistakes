@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -180,42 +181,59 @@ func TestEnsureDaemonDoesNotStartWhenHealthCheckTimesOut(t *testing.T) {
 	}
 }
 
-func TestIsRunningFailsFastWhenSocketAcceptsButDoesNotRespond(t *testing.T) {
+// shortTempPaths is a root short enough for a Unix socket path.
+func shortTempPaths(t *testing.T) *paths.Paths {
+	t.Helper()
 	if runtime.GOOS == "windows" {
 		t.Skip("unix socket setup is platform-specific")
 	}
-
 	tmpDir, err := os.MkdirTemp("", "dtest")
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer os.RemoveAll(tmpDir)
-
+	t.Cleanup(func() { _ = os.RemoveAll(tmpDir) })
 	p := paths.WithRoot(tmpDir)
 	if err := p.EnsureDirs(); err != nil {
 		t.Fatal(err)
 	}
+	return p
+}
+
+// listenWithoutAnswering holds p's socket the way a stuck daemon does:
+// connections are accepted and no request is ever answered.
+func listenWithoutAnswering(t *testing.T, p *paths.Paths) {
+	t.Helper()
 	ln, err := net.Listen("unix", p.Socket())
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer ln.Close()
-
-	accepted := make(chan net.Conn, 1)
+	done := make(chan struct{})
 	go func() {
-		conn, err := ln.Accept()
-		if err != nil {
-			return
+		defer close(done)
+		var conns []net.Conn
+		defer func() {
+			for _, conn := range conns {
+				_ = conn.Close()
+			}
+		}()
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			conns = append(conns, conn)
 		}
-		accepted <- conn
 	}()
 	t.Cleanup(func() {
-		select {
-		case conn := <-accepted:
-			_ = conn.Close()
-		default:
-		}
+		_ = ln.Close()
+		<-done
 	})
+}
+
+func TestIsRunningSaysASilentDaemonDidNotAnswer(t *testing.T) {
+	p := shortTempPaths(t)
+	listenWithoutAnswering(t, p)
+	t.Setenv("NM_TEST_DAEMON_HEALTH_TIMEOUT", "100ms")
 
 	type result struct {
 		alive bool
@@ -232,11 +250,113 @@ func TestIsRunningFailsFastWhenSocketAcceptsButDoesNotRespond(t *testing.T) {
 		if got.alive {
 			t.Fatal("silent socket must not be reported running")
 		}
-		if got.err == nil {
-			t.Fatal("expected a clear health-check error from silent socket")
+		if !ipc.IsUnanswered(got.err) || !strings.Contains(got.err.Error(), "did not answer") {
+			t.Fatalf("IsRunning error = %v, want one saying the daemon did not answer", got.err)
 		}
-	case <-time.After(time.Second):
+	case <-time.After(waitLimit):
 		t.Fatal("IsRunning hung on a silent daemon socket")
+	}
+}
+
+func TestIsRunningWaitsForASlowHealthReply(t *testing.T) {
+	p := shortTempPaths(t)
+	srv := ipc.NewServer()
+	srv.Handle(ipc.MethodHealth, func(context.Context, json.RawMessage) (interface{}, error) {
+		time.Sleep(500 * time.Millisecond)
+		return &ipc.HealthResult{Status: "ok"}, nil
+	})
+	if err := srv.Listen(p.Socket()); err != nil {
+		t.Fatal(err)
+	}
+	served := make(chan error, 1)
+	go func() { served <- srv.ServeReady() }()
+	t.Cleanup(func() {
+		srv.Close()
+		<-served
+	})
+
+	alive, err := IsRunning(p)
+	if !alive || err != nil {
+		t.Fatalf("IsRunning = %v, %v; want a daemon that answers after 500ms taken for running", alive, err)
+	}
+}
+
+// The health limit is only for a daemon that took the connection. With nobody
+// listening the answer comes from the dial, however long the limit is.
+func TestIsRunningWaitsForNobodyWithoutAListener(t *testing.T) {
+	p := shortTempPaths(t)
+	t.Setenv("NM_TEST_DAEMON_HEALTH_TIMEOUT", "1h")
+
+	if alive, err := IsRunning(p); alive || err != nil {
+		t.Fatalf("IsRunning with no socket = %v, %v; want not running", alive, err)
+	}
+
+	ln, err := net.ListenUnix("unix", &net.UnixAddr{Name: p.Socket(), Net: "unix"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ln.SetUnlinkOnClose(false)
+	if err := ln.Close(); err != nil {
+		t.Fatal(err)
+	}
+	alive, err := IsRunning(p)
+	if alive || err == nil || ipc.IsUnanswered(err) {
+		t.Fatalf("IsRunning on a stale socket = %v, %v; want a plain connect error", alive, err)
+	}
+}
+
+func TestStartRefusesWhileTheDaemonDoesNotAnswer(t *testing.T) {
+	p := shortTempPaths(t)
+	listenWithoutAnswering(t, p)
+	t.Setenv("NM_TEST_DAEMON_HEALTH_TIMEOUT", "100ms")
+	t.Setenv("NM_TEST_START_DAEMON", "1")
+	t.Setenv("NM_DAEMON_HELPER_PROCESS", "exit")
+
+	err := Start(p)
+	if !ipc.IsUnanswered(err) {
+		t.Fatalf("Start error = %v, want one saying the daemon did not answer", err)
+	}
+	if _, statErr := os.Stat(p.Socket()); statErr != nil {
+		t.Fatalf("Start must leave the silent daemon's socket alone: %v", statErr)
+	}
+}
+
+// A stop that gets no reply ends the process the PID file records, and only
+// after that record passes the identity check.
+func TestStopNeverKillsAProcessThatIsNotTheRecordedDaemon(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		record bool
+		want   string
+	}{
+		{name: "record of another process", record: true, want: "does not match"},
+		{name: "no record", want: "no daemon process is recorded"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := shortTempPaths(t)
+			listenWithoutAnswering(t, p)
+			if tc.record {
+				writeDaemonPIDRecord(t, p.PIDFile(), daemonPIDFile{PID: os.Getppid(), StartedAt: time.Now().Add(-24 * time.Hour)})
+			}
+			t.Setenv("NM_TEST_DAEMON_HEALTH_TIMEOUT", "100ms")
+			t.Setenv("NM_TEST_DAEMON_STOP_TIMEOUT", "200ms")
+
+			var killed []int
+			originalKill := daemonKillPID
+			daemonKillPID = func(pid int) error {
+				killed = append(killed, pid)
+				return nil
+			}
+			t.Cleanup(func() { daemonKillPID = originalKill })
+
+			err := stopDetachedDaemon(p)
+			if err == nil || !strings.Contains(err.Error(), tc.want) || !strings.Contains(err.Error(), "did not answer") {
+				t.Fatalf("stopDetachedDaemon error = %v, want %q and that the daemon did not answer", err, tc.want)
+			}
+			if len(killed) != 0 {
+				t.Fatalf("killed %v, want nothing killed", killed)
+			}
+		})
 	}
 }
 

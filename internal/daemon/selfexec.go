@@ -81,7 +81,11 @@ func Start(p *paths.Paths) error {
 	if err := p.EnsureDirs(); err != nil {
 		return err
 	}
-	if alive, _ := daemonHealthCheck(p); alive {
+	alive, healthErr := daemonHealthCheck(p)
+	if ipc.IsUnanswered(healthErr) {
+		return healthErr
+	}
+	if alive {
 		reloaded, err := reinstallManagedServiceIfChanged(p)
 		if err != nil {
 			return err
@@ -115,10 +119,15 @@ func Start(p *paths.Paths) error {
 			}
 		}
 	} else {
-		if alive, _ := daemonHealthCheck(p); alive {
+		installErr := fmt.Errorf("install managed service: %w", err)
+		alive, healthErr := daemonHealthCheck(p)
+		if ipc.IsUnanswered(healthErr) {
+			return errors.Join(installErr, healthErr)
+		}
+		if alive {
 			return nil
 		}
-		managedErr = fmt.Errorf("install managed service: %w", err)
+		managedErr = installErr
 	}
 
 	fallbackErr := startDetachedDaemon(p)
@@ -247,7 +256,7 @@ func stopCurrentDaemonBeforeManagedRestart(p *paths.Paths) error {
 		// A managed service definition can coexist with a detached daemon.
 		// Stopping the service is then a successful no-op, so shut down any
 		// daemon that is still answering before restarting the service.
-		if alive, _ := daemonHealthCheck(p); alive {
+		if daemonMayBeRunning(p) {
 			detachedErr = stopDetachedDaemon(p)
 		}
 		if waitErr := waitForDaemonStop(p, instance); waitErr != nil {
@@ -264,7 +273,7 @@ func stopCurrentDaemonBeforeManagedRestart(p *paths.Paths) error {
 		}
 		return nil
 	}
-	if alive, _ := daemonHealthCheck(p); alive {
+	if daemonMayBeRunning(p) {
 		if err := stopDetachedDaemon(p); err != nil {
 			return fmt.Errorf("stop existing daemon before managed restart: %w", err)
 		}
@@ -526,6 +535,9 @@ func waitForProcessExit(pid int, timeout time.Duration) {
 }
 
 // IsRunning checks if the daemon is alive by sending a health check via IPC.
+// An error matching ipc.IsUnanswered means a daemon may be there but did not
+// answer in time, so a caller that acts on the result must not treat it as one
+// that is not running.
 func IsRunning(p *paths.Paths) (bool, error) {
 	return daemonHealthCheck(p)
 }
@@ -538,7 +550,7 @@ func daemonIsRunningViaIPC(p *paths.Paths) (bool, error) {
 			return false, nil
 		}
 		if ipc.IsConnectTimeout(err) {
-			return false, err
+			return false, unansweredError(err)
 		}
 		if statErr != nil {
 			return false, fmt.Errorf("check daemon socket: %w", statErr)
@@ -548,10 +560,24 @@ func daemonIsRunningViaIPC(p *paths.Paths) (bool, error) {
 	defer client.Close()
 
 	var result ipc.HealthResult
-	if err := client.CallWithTimeout(ipc.MethodHealth, &ipc.HealthParams{}, &result, ipc.DefaultDialTimeout); err != nil {
+	if err := client.CallWithTimeout(ipc.MethodHealth, &ipc.HealthParams{}, &result, ipc.HealthTimeout()); err != nil {
+		if ipc.IsUnanswered(err) {
+			return false, unansweredError(err)
+		}
 		return false, err
 	}
 	return result.Status == "ok", nil
+}
+
+func unansweredError(err error) error {
+	return fmt.Errorf("the daemon did not answer and may still be running (retry, or end it with 'no-mistakes daemon stop'): %w", err)
+}
+
+// daemonMayBeRunning reports whether a stop has a daemon to act on: one that
+// answered, or one that did not answer in time.
+func daemonMayBeRunning(p *paths.Paths) bool {
+	alive, err := daemonHealthCheck(p)
+	return alive || ipc.IsUnanswered(err)
 }
 
 // Stop sends a shutdown request to the running daemon and waits for it to exit.
@@ -560,7 +586,7 @@ func Stop(p *paths.Paths) error {
 	if managed, err := stopManagedService(p); managed {
 		var detachedErr error
 		if err != nil {
-			if alive, _ := daemonHealthCheck(p); alive {
+			if daemonMayBeRunning(p) {
 				detachedErr = stopDetachedDaemon(p)
 			}
 		}
@@ -603,7 +629,7 @@ func stopDetachedDaemon(p *paths.Paths) error {
 	}
 
 	var result ipc.ShutdownResult
-	callErr := client.Call(ipc.MethodShutdown, &ipc.ShutdownParams{}, &result)
+	callErr := client.CallWithTimeout(ipc.MethodShutdown, &ipc.ShutdownParams{}, &result, ipc.HealthTimeout())
 	// Hand the connection back before waiting on the exit it gates. The
 	// daemon's accept loop drains in-flight connection handlers before it
 	// finishes shutting down, so a stopper that kept its client open while
@@ -611,6 +637,14 @@ func stopDetachedDaemon(p *paths.Paths) error {
 	// daemon cannot exit until this connection closes, and this call would
 	// not return (and so not run a deferred close) until the daemon exits.
 	_ = client.Close()
+	// A request with no reply may still have arrived, and a daemon that will
+	// never answer is what the exit wait ends by its recorded PID.
+	if ipc.IsCallTimeout(callErr) {
+		if err := waitForDaemonStop(p, instance); err != nil {
+			return fmt.Errorf("the daemon did not answer the shutdown request, and it could not be ended: %w", err)
+		}
+		return nil
+	}
 	if callErr != nil {
 		return fmt.Errorf("shutdown request: %w", callErr)
 	}
@@ -838,6 +872,8 @@ func waitForDaemonStop(p *paths.Paths, instance daemonInstance) error {
 		switch {
 		case exitErr != nil:
 			return fmt.Errorf("daemon did not stop within timeout: inspect daemon instance: %w", exitErr)
+		case instance.pid <= 0:
+			return fmt.Errorf("daemon did not stop within timeout, and no daemon process is recorded to end: %w", err)
 		case exited:
 			return fmt.Errorf("daemon did not stop within timeout")
 		default:
@@ -894,6 +930,10 @@ func upsertEnv(env []string, key, value string) []string {
 // EnsureDaemon starts the daemon if it's not already running.
 func EnsureDaemon(p *paths.Paths) error {
 	alive, err := daemonHealthCheck(p)
+	if ipc.IsUnanswered(err) {
+		// `daemon start` refuses over such a daemon, so it is no recovery.
+		return err
+	}
 	if err != nil {
 		return fmt.Errorf("%w (run 'no-mistakes daemon start' to recover)", err)
 	}
