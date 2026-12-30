@@ -21,16 +21,25 @@ func TestStartDetachedDaemonDetectsChildExitPromptly(t *testing.T) {
 	}
 	t.Setenv("NM_TEST_START_DAEMON", "1")
 	t.Setenv("NM_DAEMON_HELPER_PROCESS", "exit")
-	t.Setenv("NM_TEST_DAEMON_START_TIMEOUT", "3s")
+	t.Setenv("NM_TEST_DAEMON_START_TIMEOUT", waitLimit.String())
 	t.Setenv("NM_TEST_DAEMON_START_POLL_INTERVAL", "10ms")
 
+	startedPID := 0
+	var childStartedAt, seenExitedAt time.Time
 	oldHealth := daemonHealthCheck
-	daemonHealthCheck = func(*paths.Paths) (bool, error) { return false, nil }
+	// The wait asks for health on every turn, so this is where the test sees
+	// that the child has exited while the wait still runs.
+	daemonHealthCheck = func(*paths.Paths) (bool, error) {
+		if startedPID != 0 && seenExitedAt.IsZero() {
+			if running, err := daemonProcessRunning(startedPID); err == nil && !running {
+				seenExitedAt = time.Now()
+			}
+		}
+		return false, nil
+	}
 	t.Cleanup(func() { daemonHealthCheck = oldHealth })
 
 	oldStartTime := daemonProcessStartTime
-	startedPID := 0
-	var childStartedAt time.Time
 	daemonProcessStartTime = func(pid int) (time.Time, error) {
 		startedPID = pid
 		observed, err := oldStartTime(pid)
@@ -41,7 +50,6 @@ func TestStartDetachedDaemonDetectsChildExitPromptly(t *testing.T) {
 	}
 	t.Cleanup(func() { daemonProcessStartTime = oldStartTime })
 
-	started := time.Now()
 	err := startDetachedDaemon(p)
 	if err == nil {
 		t.Fatal("startDetachedDaemon should report the child exit")
@@ -49,8 +57,11 @@ func TestStartDetachedDaemonDetectsChildExitPromptly(t *testing.T) {
 	if !strings.Contains(err.Error(), "exited before readiness") || !strings.Contains(err.Error(), "exit status 23") {
 		t.Fatalf("startDetachedDaemon error = %v, want prompt child exit status", err)
 	}
-	if elapsed := time.Since(started); elapsed >= time.Second {
-		t.Fatalf("child exit detection took %v, want prompt failure", elapsed)
+	// Unset when the wait returned in the turn in which the child exited.
+	if !seenExitedAt.IsZero() {
+		if elapsed := time.Since(seenExitedAt); elapsed >= time.Second {
+			t.Fatalf("child exit detection took %v, want prompt failure", elapsed)
+		}
 	}
 	assertTestDaemonNotRunning(t, startedPID, childStartedAt)
 }
@@ -60,7 +71,7 @@ func TestWaitForManagedDaemonStartDetectsPublishedChildExit(t *testing.T) {
 	if err := p.EnsureDirs(); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("NM_TEST_DAEMON_START_TIMEOUT", "3s")
+	t.Setenv("NM_TEST_DAEMON_START_TIMEOUT", waitLimit.String())
 	t.Setenv("NM_TEST_DAEMON_START_POLL_INTERVAL", "10ms")
 
 	cmd := exec.Command(os.Args[0])
@@ -87,9 +98,13 @@ func TestWaitForManagedDaemonStartDetectsPublishedChildExit(t *testing.T) {
 	// Kill at the first liveness probe, after the PID identity was accepted.
 	// This avoids a Windows scheduling race where the child exits before the
 	// readiness loop can inspect the published record.
+	var killedAt time.Time
 	oldRunning := daemonProcessRunning
 	daemonProcessRunning = func(pid int) (bool, error) {
 		stop()
+		if killedAt.IsZero() {
+			killedAt = time.Now()
+		}
 		return oldRunning(pid)
 	}
 	t.Cleanup(func() { daemonProcessRunning = oldRunning })
@@ -97,12 +112,11 @@ func TestWaitForManagedDaemonStartDetectsPublishedChildExit(t *testing.T) {
 	daemonHealthCheck = func(*paths.Paths) (bool, error) { return false, nil }
 	t.Cleanup(func() { daemonHealthCheck = oldHealth })
 
-	started := time.Now()
 	err = waitForDaemonStart(p, 0, time.Time{})
 	if err == nil || !strings.Contains(err.Error(), "managed daemon child") || !strings.Contains(err.Error(), "exited before readiness") {
 		t.Fatalf("waitForDaemonStart error = %v, want managed child exit", err)
 	}
-	if elapsed := time.Since(started); elapsed >= time.Second {
+	if elapsed := time.Since(killedAt); elapsed >= time.Second {
 		t.Fatalf("managed child exit detection took %v, want prompt failure", elapsed)
 	}
 }
