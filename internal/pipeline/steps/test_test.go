@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/kunchenguid/no-mistakes/internal/agent"
@@ -719,7 +720,13 @@ func TestTestStep_BudgetCutInstructionsReachTheEvidenceTurn(t *testing.T) {
 			}
 			sctx.DeferredFindings = deferred
 
-			if _, err := (&TestStep{}).Execute(sctx); err != nil {
+			// The 20ms budget runs on the bubble's clock, which stands still
+			// while the machine is busy: on a real one, a repair turn that was
+			// only slow to be scheduled counts as cut.
+			synctest.Test(t, func(*testing.T) {
+				_, err = (&TestStep{}).Execute(sctx)
+			})
+			if err != nil {
 				t.Fatalf("Execute() error = %v", err)
 			}
 			wantCalls := 1

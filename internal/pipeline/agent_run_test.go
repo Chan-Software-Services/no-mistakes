@@ -6,6 +6,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/kunchenguid/no-mistakes/internal/agent"
@@ -221,45 +222,49 @@ func TestRunAgent_TimeoutReportsMeasuredSilenceWhenTheAgentNeverEmits(t *testing
 
 func TestRunAgent_TimeoutReportsRecentOutputWhenTheAgentWasStreaming(t *testing.T) {
 	t.Parallel()
-	ag := &hangingAgent{
-		name: "busy",
-		runFn: func(ctx context.Context, opts agent.RunOpts) (*agent.Result, error) {
-			// A working agent: it streams right up to the deadline. This must
-			// never be described the same way as an agent that emitted nothing.
-			for {
-				select {
-				case <-ctx.Done():
-					return nil, ctx.Err()
-				case <-time.After(2 * time.Millisecond):
-					opts.OnChunk("thinking\n")
+	// The budget runs on the bubble's clock, which stands still while the machine
+	// is busy: a starved agent cannot spend it before its first chunk.
+	synctest.Test(t, func(t *testing.T) {
+		ag := &hangingAgent{
+			name: "busy",
+			runFn: func(ctx context.Context, opts agent.RunOpts) (*agent.Result, error) {
+				// A working agent: it streams right up to the deadline. This must
+				// never be described the same way as an agent that emitted nothing.
+				for {
+					select {
+					case <-ctx.Done():
+						return nil, ctx.Err()
+					case <-time.After(2 * time.Millisecond):
+						opts.OnChunk("thinking\n")
+					}
 				}
-			}
-		},
-	}
-	var logged strings.Builder
-	sctx := &StepContext{
-		Ctx:    context.Background(),
-		Agent:  ag,
-		Config: &config.Config{AgentTimeout: 60 * time.Millisecond},
-	}
+			},
+		}
+		var logged strings.Builder
+		sctx := &StepContext{
+			Ctx:    context.Background(),
+			Agent:  ag,
+			Config: &config.Config{AgentTimeout: 60 * time.Millisecond},
+		}
 
-	_, err := sctx.RunAgent(agent.RunOpts{
-		Prompt:  "work",
-		OnChunk: func(text string) { logged.WriteString(text) },
+		_, err := sctx.RunAgent(agent.RunOpts{
+			Prompt:  "work",
+			OnChunk: func(text string) { logged.WriteString(text) },
+		})
+		if err == nil || !errors.Is(err, ErrAgentTimeout) {
+			t.Fatalf("error = %v, want ErrAgentTimeout", err)
+		}
+		if !strings.Contains(err.Error(), "last produced output") {
+			t.Fatalf("error = %q, want the measured recency of the agent's last output", err)
+		}
+		if strings.Contains(err.Error(), "no output at all") {
+			t.Fatalf("error = %q, must not report silence for an agent that was streaming", err)
+		}
+		// Observation must stay an observation: the caller's own callback still runs.
+		if logged.Len() == 0 {
+			t.Fatal("streamed chunks did not reach the caller's OnChunk")
+		}
 	})
-	if err == nil || !errors.Is(err, ErrAgentTimeout) {
-		t.Fatalf("error = %v, want ErrAgentTimeout", err)
-	}
-	if !strings.Contains(err.Error(), "last produced output") {
-		t.Fatalf("error = %q, want the measured recency of the agent's last output", err)
-	}
-	if strings.Contains(err.Error(), "no output at all") {
-		t.Fatalf("error = %q, must not report silence for an agent that was streaming", err)
-	}
-	// Observation must stay an observation: the caller's own callback still runs.
-	if logged.Len() == 0 {
-		t.Fatal("streamed chunks did not reach the caller's OnChunk")
-	}
 }
 
 func TestRunAgent_TimeoutPreservesWhatTheAdapterReported(t *testing.T) {

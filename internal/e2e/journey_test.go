@@ -1239,11 +1239,15 @@ func assertNonEmptyDiffAfterRebaseRun(t *testing.T, h *Harness) {
 	if !isAncestorIn(t, h, h.UpstreamDir, branchHead, run.HeadSHA) {
 		t.Fatalf("published head %s does not keep the submitted head %s: the base was not merged", run.HeadSHA, branchHead)
 	}
-	mergeBase, err := h.runGit(ctx, h.UpstreamDir, "merge-base", "refs/heads/non-empty-after-rebase", "refs/heads/main")
+	// The run has its own wait, so these reads take a deadline that starts now:
+	// the one above would count the whole run against them.
+	readCtx, cancelReads := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancelReads()
+	mergeBase, err := h.runGit(readCtx, h.UpstreamDir, "merge-base", "refs/heads/non-empty-after-rebase", "refs/heads/main")
 	if err != nil {
 		t.Fatalf("resolve non-empty-after-rebase merge-base: %v\n%s", err, mergeBase)
 	}
-	mainSHA, err := h.runGit(ctx, h.UpstreamDir, "rev-parse", "refs/heads/main")
+	mainSHA, err := h.runGit(readCtx, h.UpstreamDir, "rev-parse", "refs/heads/main")
 	if err != nil {
 		t.Fatalf("resolve upstream main SHA: %v\n%s", err, mainSHA)
 	}
@@ -2066,7 +2070,10 @@ func assertSupersededRunCancellation(t *testing.T, h *Harness) {
 func assertDifferentBranchDoesNotCancelActiveRun(t *testing.T, h *Harness) {
 	t.Helper()
 	slowCommand := filepath.Join(h.BinDir, "nm-different-branch-slow-e2e")
-	if err := os.WriteFile(slowCommand, []byte("#!/bin/sh\nsleep 10\n"), 0o755); err != nil {
+	// The run must still be going after the other branch's whole run, however
+	// slow the machine. The cancel below reaps it, so the passing path never
+	// sleeps this out.
+	if err := os.WriteFile(slowCommand, []byte("#!/bin/sh\nsleep 300\n"), 0o755); err != nil {
 		t.Fatalf("write different-branch slow test command: %v", err)
 	}
 	slowConfig := "ignore_patterns:\n  - '*.generated.go'\n  - 'vendor/**'\ncommands:\n  test: nm-different-branch-slow-e2e\n  lint: true\n"
