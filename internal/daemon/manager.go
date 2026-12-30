@@ -438,7 +438,7 @@ func (m *RunManager) resumeRecoveredRun(plan recoveredRunPlan) {
 			cancel(nil)
 			_ = plan.agent.Close()
 			m.closeSubscribers(plan.run.ID)
-			m.removeRunWorktree(plan.repo.ID, plan.run.ID, plan.gateDir, plan.workDir, "resumed_run_finished")
+			m.removeRunWorktree(plan.repo.ID, plan.run.ID, plan.gateDir, plan.workDir, m.configuredRunEvidenceDir(plan.cfg, plan.run.ID), "resumed_run_finished")
 			// A recovered run is a finished run too. This is the second of the
 			// two completion boundaries, and leaving it out is what let a run
 			// resumed after a daemon restart keep its empty evidence directory
@@ -577,19 +577,67 @@ func (m *RunManager) broadcast(event ipc.Event) {
 	}
 }
 
-// sweepRunWorktreeProcesses terminates whatever is still standing in a
-// finished run's worktree. Cancelling the run context tears down each step's
-// process group, but a descendant that called setsid(2) is no longer in any
-// group the pipeline can name - only the worktree it is standing in still
-// identifies it (see internal/procreap).
+// sweepRunProcesses terminates whatever a finished run left standing in its
+// worktree or in its scratch directory.
 //
-// The run's own worktree is what the sweep is pointed at, so a placement
+// A server an agent started can leave the step's process group (most often by
+// calling setsid) and outlive the group teardown. It then reparents to init, so
+// only the directory it is standing in still identifies it (see
+// internal/procreap). The test step sends the agent's scratch files to the
+// run's scratch directory, outside the worktree, so both are swept, in one pass
+// over the process table.
+//
+// The sweep is pointed at the run's own directories, so a worktree placed
 // outside the default tree needs no configuration lookup and cannot be hidden
-// by a worktree_roots edit made while the run was executing. The ordering rule
-// and its rationale live on procreap.SweepRunWorktree, which every removal site
-// in every package goes through.
-func (m *RunManager) sweepRunWorktreeProcesses(repoID, runID, wtDir string) {
-	procreap.SweepRunWorktree(m.paths.WorktreesDir(), repoID, runID, wtDir, "run_cleanup")
+// by a worktree_roots edit made while the run was executing. evidenceDirs are
+// every directory the run's evidence may have been written under; only the
+// scratch directory below each is swept, never the evidence kept beside it, so
+// this must run before anything removes or reaps them. The ordering rule for
+// the worktree and its rationale live on procreap.SweepRunWorktree.
+func (m *RunManager) sweepRunProcesses(repoID, runID, wtDir string, evidenceDirs ...string) {
+	dirs := []procreap.Worktree{{Dir: wtDir, RepoID: repoID, RunID: runID}}
+	dirs = append(dirs, runScratchDirs(repoID, runID, evidenceDirs...)...)
+	procreap.SweepRunWorktrees(m.paths.WorktreesDir(), dirs, "run_cleanup")
+}
+
+// runScratchDirs names, for a process sweep, the scratch directory below each
+// of one run's evidence directories.
+//
+// A blank or relative evidence directory names nothing, so a missing value can
+// never widen a sweep. Neither can a run or scratch directory that is now a
+// symlink: the sweep also matches a directory's resolved form, and an agent can
+// write in both places, so following the link would end what stands wherever it
+// points. A symlinked evidence root above them is the operator's and is followed.
+func runScratchDirs(repoID, runID string, evidenceDirs ...string) []procreap.Worktree {
+	var out []procreap.Worktree
+	seen := make(map[string]bool, len(evidenceDirs))
+	for _, dir := range evidenceDirs {
+		if !filepath.IsAbs(dir) {
+			continue
+		}
+		scratch := filepath.Join(dir, evidence.ScratchDirName)
+		if seen[scratch] || isSymlink(dir) || isSymlink(scratch) {
+			continue
+		}
+		seen[scratch] = true
+		out = append(out, procreap.Worktree{Dir: scratch, RepoID: repoID, RunID: runID})
+	}
+	return out
+}
+
+func isSymlink(path string) bool {
+	info, err := os.Lstat(path)
+	return err == nil && info.Mode()&os.ModeSymlink != 0
+}
+
+// configuredRunEvidenceDir is the evidence directory the executor gives a run
+// that runs under cfg.
+func (m *RunManager) configuredRunEvidenceDir(cfg *config.Config, runID string) string {
+	configured := ""
+	if cfg != nil {
+		configured = cfg.Test.Evidence.LocalRoot
+	}
+	return m.paths.RunEvidenceDir(configured, runID)
 }
 
 // cleanupRunEvidence tidies up after one finished run, then bounds the whole
@@ -632,7 +680,11 @@ func (m *RunManager) cleanupRunEvidence(cfg *config.Config, runID string) {
 }
 
 // removeRunWorktree sweeps processes before deciding whether to remove the
-// directory, so refusal retention cannot keep escaped workers alive, and then
+// directory, so refusal retention cannot keep escaped workers alive. The sweep
+// covers the run's scratch directory too, both the recorded one and the one
+// below evidenceDir, which is where the executor wrote under the configuration
+// in hand ("" when no pipeline ran): a run resumed after a restart may have
+// been given another evidence root than the one it started with. It then
 // removes the Docker containers, networks and volumes the run's agents
 // labelled as the run's (see internal/dockerreap). The Docker reap runs after
 // the process sweep, so a foreground `docker run` the sweep ended cannot start
@@ -645,10 +697,10 @@ func (m *RunManager) cleanupRunEvidence(cfg *config.Config, runID string) {
 // at one site and invisible when forgotten - a run whose setup failed, whose
 // execution returned, or which was resumed after a crash all reach this point by
 // different routes. reason distinguishes the routes in the log.
-func (m *RunManager) removeRunWorktree(repoID, runID, gateDir, wtDir, reason string) {
-	m.sweepRunWorktreeProcesses(repoID, runID, wtDir)
-	reapRunDocker([]string{runID}, reason)
+func (m *RunManager) removeRunWorktree(repoID, runID, gateDir, wtDir, evidenceDir, reason string) {
 	run, err := m.db.GetRun(runID)
+	m.sweepRunProcesses(repoID, runID, wtDir, run.EvidencePath(), evidenceDir)
+	reapRunDocker([]string{runID}, reason)
 	if err != nil {
 		slog.Warn("preserving run worktree: cannot read run", "run_id", runID, "error", err)
 		return
@@ -1490,7 +1542,9 @@ func (m *RunManager) startRunWithIntentSourceLocked(ctx context.Context, repo *d
 	bgOwnsWorktree := false
 	defer func() {
 		if !bgOwnsWorktree {
-			m.removeRunWorktree(repo.ID, run.ID, gateDir, wtDir, "run_setup_failed")
+			// No agent of this run has started yet, so no configuration names
+			// an evidence directory it can have left anything in.
+			m.removeRunWorktree(repo.ID, run.ID, gateDir, wtDir, "", "run_setup_failed")
 		}
 	}()
 
@@ -1580,6 +1634,11 @@ func (m *RunManager) startRunWithIntentSourceLocked(ctx context.Context, repo *d
 		m.db.UpdateRunError(run.ID, err.Error())
 		trackStartFailure("evidence_root")
 		return "", err
+	}
+	if err := m.db.SetRunEvidenceDir(run.ID, m.configuredRunEvidenceDir(cfg, run.ID)); err != nil {
+		m.db.UpdateRunError(run.ID, fmt.Sprintf("record evidence directory: %s", err))
+		trackStartFailure("record_evidence_dir")
+		return "", fmt.Errorf("record evidence directory: %w", err)
 	}
 	cfg.TrustedConfigSHA = trustedSHA
 	if globalCfg.Eval.CaptureProvenance {
@@ -1700,7 +1759,7 @@ func (m *RunManager) startRunWithIntentSourceLocked(ctx context.Context, repo *d
 			ag.Close()
 			// Close subscriber channels for this run.
 			m.closeSubscribers(run.ID)
-			m.removeRunWorktree(repo.ID, run.ID, gateDir, wtDir, "run_finished")
+			m.removeRunWorktree(repo.ID, run.ID, gateDir, wtDir, m.configuredRunEvidenceDir(cfg, run.ID), "run_finished")
 			m.cleanupRunEvidence(cfg, run.ID)
 			// Remove tracking.
 			m.mu.Lock()
