@@ -463,8 +463,8 @@ func teaKnowsHost(host string) bool {
 // ResolveGiteaLogin returns the name of the tea login configured for host, or
 // "" when tea has no login matching it. The gitea Host implementation needs
 // the login name itself (not just a yes/no match): unlike gh/glab, tea infers
-// "which instance" from the working directory's git remote, which the
-// daemon's detached bare-gate repo does not have, so every tea invocation
+// "which instance" from the working directory's git remote, and no call may
+// depend on the directory the daemon starts tea in, so every tea invocation
 // must carry --login <name> explicitly.
 func ResolveGiteaLogin(host string) string {
 	name, _ := teaLoginForHost(host)

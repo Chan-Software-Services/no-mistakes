@@ -37,6 +37,10 @@ type Request struct {
 	// checked out, so a detached HEAD or a shallow clone is fine - the orphan
 	// branch shares no history with the shallow code branches.
 	RepoDir string
+	// IdentityDir is where user.name and user.email are read for the commit,
+	// for a caller whose identity is in a worktree's own config, which RepoDir
+	// does not read. Empty means RepoDir.
+	IdentityDir string
 	// PushURL is the remote the evidence branch is pushed to. It is the same
 	// target the pipeline pushes the code branch to, so fork contributions
 	// keep their evidence in the fork the PR head lives in.
@@ -185,7 +189,7 @@ func publishOnce(ctx context.Context, req Request, branch, dir string, files []c
 		}
 	}
 
-	commit, err := commitTree(ctx, req.RepoDir, tree, tip, req.Message)
+	commit, err := commitTree(ctx, req, tree, tip)
 	if err != nil {
 		return nil, err
 	}
@@ -207,7 +211,7 @@ func remoteTip(ctx context.Context, repoDir, pushURL, branch string) (string, er
 	if strings.TrimSpace(out) == "" {
 		return "", nil
 	}
-	if _, err := git.Run(ctx, repoDir, "fetch", "--no-tags", "--force", pushURL, "+refs/heads/"+branch+":"+fetchRef); err != nil {
+	if _, err := git.Run(ctx, repoDir, "fetch", "--no-tags", "--no-write-fetch-head", "--force", pushURL, "+refs/heads/"+branch+":"+fetchRef); err != nil {
 		return "", fmt.Errorf("fetch evidence branch %s: %w", branch, err)
 	}
 	sha, err := git.Run(ctx, repoDir, "rev-parse", "--verify", fetchRef+"^{commit}")
@@ -250,9 +254,13 @@ func addToIndex(ctx context.Context, repoDir string, env []string, mode, blob, i
 // commitTree builds the evidence commit. The identity falls back to a
 // no-mistakes author when the repository configures none, so publishing never
 // fails on "unable to auto-detect email address".
-func commitTree(ctx context.Context, repoDir, tree, parent, message string) (string, error) {
-	name := configuredIdentity(ctx, repoDir, "user.name", "no-mistakes")
-	email := configuredIdentity(ctx, repoDir, "user.email", "no-mistakes@localhost")
+func commitTree(ctx context.Context, req Request, tree, parent string) (string, error) {
+	identityDir := req.IdentityDir
+	if identityDir == "" {
+		identityDir = req.RepoDir
+	}
+	name := configuredIdentity(ctx, identityDir, "user.name", "no-mistakes")
+	email := configuredIdentity(ctx, identityDir, "user.email", "no-mistakes@localhost")
 	env := []string{
 		"GIT_AUTHOR_NAME=" + name,
 		"GIT_AUTHOR_EMAIL=" + email,
@@ -263,11 +271,12 @@ func commitTree(ctx context.Context, repoDir, tree, parent, message string) (str
 	if parent != "" {
 		args = append(args, "-p", parent)
 	}
+	message := req.Message
 	if strings.TrimSpace(message) == "" {
 		message = "no-mistakes: test evidence"
 	}
 	args = append(args, "-m", message)
-	commit, err := git.RunWithEnv(ctx, repoDir, env, args...)
+	commit, err := git.RunWithEnv(ctx, req.RepoDir, env, args...)
 	if err != nil {
 		return "", fmt.Errorf("create evidence commit: %w", err)
 	}

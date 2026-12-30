@@ -137,11 +137,15 @@ const (
 
 // GlobalConfig represents ~/.no-mistakes/config.yaml.
 type GlobalConfig struct {
-	SourceYAML           []byte              `yaml:"-"`
-	Agent                types.AgentName     `yaml:"agent"`
-	Agents               []types.AgentName   `yaml:"-"`
-	ACPXPath             string              `yaml:"acpx_path"`
-	ForgejoAXIPath       string              `yaml:"forgejo_axi_path"`
+	SourceYAML     []byte            `yaml:"-"`
+	Agent          types.AgentName   `yaml:"agent"`
+	Agents         []types.AgentName `yaml:"-"`
+	ACPXPath       string            `yaml:"acpx_path"`
+	ForgejoAXIPath string            `yaml:"forgejo_axi_path"`
+	// CommandLauncher is command_launcher: the absolute path of the program
+	// that project commands start through, or "" to start them directly.
+	// Global-only: a repository must not choose what starts its commands.
+	CommandLauncher      string              `yaml:"-"`
 	ACPRegistryOverrides map[string]string   `yaml:"acp_registry_overrides"`
 	AgentPathOverride    map[string]string   `yaml:"agent_path_override"`
 	AgentArgsOverride    map[string][]string `yaml:"agent_args_override"`
@@ -222,6 +226,7 @@ type globalConfigRaw struct {
 	Agent                   agentList                    `yaml:"agent"`
 	ACPXPath                string                       `yaml:"acpx_path"`
 	ForgejoAXIPath          string                       `yaml:"forgejo_axi_path"`
+	CommandLauncher         *string                      `yaml:"command_launcher"`
 	ACPRegistryOverrides    map[string]string            `yaml:"acp_registry_overrides"`
 	AgentPathOverride       map[string]string            `yaml:"agent_path_override"`
 	AgentArgsOverride       map[string][]string          `yaml:"agent_args_override"`
@@ -688,6 +693,7 @@ type Config struct {
 	Agents                []types.AgentName
 	ACPXPath              string
 	ForgejoAXIPath        string
+	CommandLauncher       string
 	ACPRegistryOverrides  map[string]string
 	AgentPathOverride     map[string]string
 	AgentArgsOverride     map[string][]string
@@ -2212,6 +2218,25 @@ func LoadGlobal(path string) (*GlobalConfig, error) {
 	return LoadGlobalFromBytes(data)
 }
 
+// parseCommandLauncher reads command_launcher. A nil value is an absent key; a
+// written value must name one absolute path, so that a typo never turns into
+// commands starting directly.
+func parseCommandLauncher(value *string, goos string) (string, error) {
+	if value == nil {
+		return "", nil
+	}
+	path := strings.TrimSpace(*value)
+	switch {
+	case path == "":
+		return "", errors.New("invalid command_launcher: must not be empty; remove the key to start commands directly")
+	case goos == "windows":
+		return "", errors.New("invalid command_launcher: not supported on Windows")
+	case !filepath.IsAbs(path):
+		return "", fmt.Errorf("invalid command_launcher %q: must be an absolute path", path)
+	}
+	return path, nil
+}
+
 func LoadGlobalFromBytes(data []byte) (*GlobalConfig, error) {
 	cfg := DefaultGlobalConfig()
 	cfg.SourceYAML = append([]byte(nil), data...)
@@ -2246,6 +2271,11 @@ func LoadGlobalFromBytes(data []byte) (*GlobalConfig, error) {
 	if raw.ForgejoAXIPath != "" {
 		cfg.ForgejoAXIPath = raw.ForgejoAXIPath
 	}
+	launcher, err := parseCommandLauncher(raw.CommandLauncher, runtime.GOOS)
+	if err != nil {
+		return nil, err
+	}
+	cfg.CommandLauncher = launcher
 	if raw.ACPRegistryOverrides != nil {
 		cfg.ACPRegistryOverrides = raw.ACPRegistryOverrides
 	}
@@ -3286,6 +3316,7 @@ func merge(global *GlobalConfig, repo *RepoConfig, override *RepositoryOverride)
 		Agents:                copyAgents(global.Agents),
 		ACPXPath:              global.ACPXPath,
 		ForgejoAXIPath:        global.ForgejoAXIPath,
+		CommandLauncher:       global.CommandLauncher,
 		ACPRegistryOverrides:  global.ACPRegistryOverrides,
 		AgentPathOverride:     global.AgentPathOverride,
 		AgentArgsOverride:     global.AgentArgsOverride,

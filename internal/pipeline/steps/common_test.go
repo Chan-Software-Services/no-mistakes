@@ -148,7 +148,7 @@ func TestStepCLIAvailable_ResolvesExecutableSuffixFromCustomPath(t *testing.T) {
 		}),
 	}
 
-	if !stepCLIAvailable(sctx, scm.ProviderGitHub) {
+	if !stepCLIAvailable(sctx, sctx.WorkDir, scm.ProviderGitHub) {
 		t.Fatal("expected gh to be available from custom PATH")
 	}
 
@@ -176,7 +176,7 @@ func TestStepExecutableAvailable_ResolvesRelativePathFromWorkDir(t *testing.T) {
 		name += ".exe"
 	}
 	sctx := &pipeline.StepContext{Ctx: context.Background(), WorkDir: workDir}
-	if !stepExecutableAvailable(sctx, name) {
+	if !stepExecutableAvailable(sctx, sctx.WorkDir, name) {
 		t.Fatalf("expected configured executable %q to resolve from the step worktree", name)
 	}
 }
@@ -196,7 +196,7 @@ func TestStepCLIAvailable_IgnoresNonExecutableFromCustomPath(t *testing.T) {
 		Env:     []string{"PATH=" + binDir},
 	}
 
-	if stepCLIAvailable(sctx, scm.ProviderGitHub) {
+	if stepCLIAvailable(sctx, sctx.WorkDir, scm.ProviderGitHub) {
 		t.Fatal("expected non-executable gh to be unavailable from custom PATH")
 	}
 
@@ -294,7 +294,7 @@ func TestStepCmd_ResolvesRelativeCustomPathFromWorkDir(t *testing.T) {
 		},
 	}
 
-	if !stepCLIAvailable(sctx, scm.ProviderGitHub) {
+	if !stepCLIAvailable(sctx, sctx.WorkDir, scm.ProviderGitHub) {
 		t.Fatal("expected gh to be available from workdir-relative custom PATH")
 	}
 

@@ -170,7 +170,9 @@ Executable used for Forgejo PR and CI operations.
 | Type    | `string`      |
 | Default | `forgejo-axi` |
 
-A bare name is resolved from the daemon's effective `PATH`; an explicit path is executed directly. See [Provider Integration](/no-mistakes/guides/provider-integration/#forgejo) for setup and the [environment reference](/no-mistakes/reference/environment/#forgejo_base_url) for host and token configuration.
+A bare name is resolved from the daemon's effective `PATH`; an explicit path is executed directly.
+A relative path with a slash in it is looked for in the directory the CLI starts in, so it is not found on a gate that keeps its refs as reftable, where [that directory is in the gate](/no-mistakes/concepts/gate-model/#changes-that-need-no-setting); give an absolute path or a bare name.
+See [Provider Integration](/no-mistakes/guides/provider-integration/#forgejo) for setup and the [environment reference](/no-mistakes/reference/environment/#forgejo_base_url) for host and token configuration.
 
 ### acp_registry_overrides
 

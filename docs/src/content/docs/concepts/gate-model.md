@@ -167,7 +167,8 @@ agent edit files, and commit fixes. Your day-to-day working tree stays clean.
 
 ## Changes that need no setting
 
-No setting turns these off; they hold wherever a gate keeps its refs as reftable.
+No setting turns these off.
+The first four hold wherever a gate keeps its refs as reftable, and the last holds on every gate.
 
 1. A program that opens the repository by itself or by a library, instead of running `git`, works only if it knows reftable.
    That goes for a project's own tool and for a real agent in a run's worktree, and for a client that fetches from the gate or pushes to it by its path.
@@ -175,6 +176,10 @@ No setting turns these off; they hold wherever a gate keeps its refs as reftable
    No-mistakes checks only the Git it runs itself, so this meets a client whose own older Git serves its push or fetch by the gate's path, and a project command that brings its own Git.
 3. An older no-mistakes binary that runs `init` on a reftable gate hides its refs until the newer version's `init` or daemon start repairs it.
    The repair drops the refs that the older binary wrote in between; that is no branch, since it cannot write one there.
+4. `gh`, `glab`, `az`, `forgejo-axi` and `tea` start in a small repository inside the gate, `no-mistakes-forge`, which has only the gate's `origin`, and no longer in the run's worktree.
+   A relative [`forgejo_axi_path`](/no-mistakes/reference/global-config/#forgejo_axi_path) with a slash in it is no longer found there.
+5. A run's `fetch`, `push` and `ls-remote` start in the gate, no longer in the run's worktree, and those fetches write no `FETCH_HEAD`.
+   So does the local Git that belongs to them: reading the trusted config, building the evidence branch, and reading and keeping a run's last head.
 
 ## Component overview
 

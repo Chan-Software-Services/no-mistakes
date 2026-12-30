@@ -2,9 +2,11 @@
 // CLI).
 //
 // Unlike gh/glab, tea has no notion of "the current instance": it infers
-// context from the working directory's git remote, which the daemon's
-// detached bare-gate repo does not have. Every invocation here therefore
-// carries --login and --repo explicitly (see the New doc comment).
+// context from the git remote and branch of the directory it starts in, which
+// the daemon does not pick for tea to read: it is the run's detached worktree,
+// or the gate's forge directory, on a branch no project has. Every invocation
+// here therefore carries --login, and every one but `tea api` carries --repo
+// (see the New doc comment).
 //
 // `tea actions runs view --jobs --output json` was empirically verified
 // (against a real tea 0.15.1 CLI and a real Gitea 1.27.2 + Actions instance)
@@ -52,12 +54,11 @@ type Host struct {
 // resolvable on the caller's PATH. host is the repo's Gitea hostname, used
 // only to produce an actionable error message. login is the name of the tea
 // login (from tea's own config.yml, see scm.ResolveGiteaLogin) configured for
-// that host: tea requires --login on every command run outside a directory
-// whose git remote it recognizes, which the daemon's detached bare-gate repo
-// never is. repoSlug is the "owner/repo" path tea's --repo flag expects (no
-// host prefix; --login already disambiguates the instance). All are optional;
-// an empty login makes Available fail closed with a setup hint instead of
-// silently falling back to tea's own default-login guessing.
+// that host: it goes on every call, so that no call depends on the remote of
+// the directory it starts in. repoSlug is the "owner/repo" path tea's --repo
+// flag expects (no host prefix; --login already disambiguates the instance).
+// All are optional; an empty login makes Available fail closed with a setup
+// hint instead of silently falling back to tea's own default-login guessing.
 func New(cmd CmdFactory, cliAvailable func() bool, host, login, repoSlug string) *Host {
 	return &Host{
 		cmd:          cmd,

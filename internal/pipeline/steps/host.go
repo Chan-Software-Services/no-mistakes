@@ -44,8 +44,16 @@ func resolvedHost(sctx *pipeline.StepContext, remote string) string {
 // (unknown provider, missing Bitbucket config, etc) it returns nil and a
 // human-readable skip reason suitable for logging.
 func buildHost(sctx *pipeline.StepContext, provider scm.Provider) (scm.Host, string) {
+	var dir string
+	// Bitbucket has no CLI to start: its host calls the API.
+	if provider.CLIName() != "" && provider != scm.ProviderBitbucket {
+		var err error
+		if dir, err = providerDir(sctx); err != nil {
+			return nil, err.Error()
+		}
+	}
 	cmdFactory := func(ctx context.Context, name string, args ...string) *exec.Cmd {
-		return stepCmdContext(sctx, ctx, name, args...)
+		return stepCmdIn(sctx, ctx, dir, name, args...)
 	}
 	switch provider {
 	case scm.ProviderGitHub:
@@ -72,7 +80,7 @@ func buildHost(sctx *pipeline.StepContext, provider scm.Provider) (scm.Host, str
 			forkRepo = github.RepoSlug(sctx.Repo.ForkURL)
 		}
 		draft := sctx.Config != nil && sctx.Config.Providers.GitHub.DraftPullRequests
-		return github.NewWithFork(cmdFactory, func() bool { return stepCLIAvailable(sctx, provider) }, host, repo, forkRepo, draft), ""
+		return github.NewWithFork(cmdFactory, func() bool { return stepCLIAvailable(sctx, dir, provider) }, host, repo, forkRepo, draft), ""
 	case scm.ProviderGitLab:
 		if sctx.Repo.ForkURL != "" {
 			// Fork MR routing for GitLab is intentionally not half-wired.
@@ -83,7 +91,7 @@ func buildHost(sctx *pipeline.StepContext, provider scm.Provider) (scm.Host, str
 		draft := sctx.Config != nil && sctx.Config.Providers.GitLab.DraftPullRequests
 		return gitlab.NewWithDraft(
 			cmdFactory,
-			func() bool { return stepCLIAvailable(sctx, provider) },
+			func() bool { return stepCLIAvailable(sctx, dir, provider) },
 			resolvedHost(sctx, sctx.Repo.UpstreamURL),
 			gitlab.ProjectPath(sctx.Repo.UpstreamURL),
 			draft,
@@ -121,7 +129,7 @@ func buildHost(sctx *pipeline.StepContext, provider scm.Provider) (scm.Host, str
 			return nil, "could not resolve Azure DevOps organization, project, and repository from the remote URL"
 		}
 		draft := sctx.Config != nil && sctx.Config.Providers.AzureDevOps.DraftPullRequests
-		return azuredevops.NewWithDraft(cmdFactory, func() bool { return stepCLIAvailable(sctx, provider) }, org, project, repo, draft), ""
+		return azuredevops.NewWithDraft(cmdFactory, func() bool { return stepCLIAvailable(sctx, dir, provider) }, org, project, repo, draft), ""
 	case scm.ProviderForgejo:
 		if sctx.Repo.ForkURL != "" {
 			return nil, "fork PR routing for Forgejo is not implemented"
@@ -142,7 +150,7 @@ func buildHost(sctx *pipeline.StepContext, provider scm.Provider) (scm.Host, str
 		tokenEnv := forgejoTokenEnvForStep(sctx, resolvedBase)
 		return forgejo.New(forgejo.Options{
 			CommandFactory: cmdFactory,
-			CLIAvailable:   func(name string) bool { return stepExecutableAvailable(sctx, name) },
+			CLIAvailable:   func(name string) bool { return stepExecutableAvailable(sctx, dir, name) },
 			Executable:     executable,
 			BaseURL:        resolvedBase,
 			Repository:     repo,
@@ -166,7 +174,7 @@ func buildHost(sctx *pipeline.StepContext, provider scm.Provider) (scm.Host, str
 		// empty login is tolerated here and surfaces as an actionable error
 		// from Host.Available instead of failing host construction outright.
 		login := scm.ResolveGiteaLogin(host)
-		return gitea.New(cmdFactory, func() bool { return stepCLIAvailable(sctx, provider) }, host, login, repoSlug), ""
+		return gitea.New(cmdFactory, func() bool { return stepCLIAvailable(sctx, dir, provider) }, host, login, repoSlug), ""
 	default:
 		return nil, fmt.Sprintf("provider %s is not supported yet", provider)
 	}

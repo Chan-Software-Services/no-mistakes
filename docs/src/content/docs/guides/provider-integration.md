@@ -257,7 +257,7 @@ Nearly every real Gitea instance is self-hosted at an arbitrary hostname with no
 
 Running `tea logins add --url https://your-gitea.example.com --token <token> --name <name>` is enough to make detection succeed; if `tea` has no login for the host, detection fails closed and the upstream is treated as unsupported.
 
-Because `tea` infers "which instance" from the current directory's git remote - context the daemon's detached worktree does not have - every `tea` invocation `no-mistakes` makes carries `--login <name>` explicitly, resolved from the matched login's name at request time.
+`tea` infers "which instance" from the git remote of the directory it starts in, so every `tea` invocation `no-mistakes` makes carries `--login <name>` explicitly, resolved from the matched login's name at request time, and none depends on that directory.
 
 ## Self-hosted GitHub/GitLab
 

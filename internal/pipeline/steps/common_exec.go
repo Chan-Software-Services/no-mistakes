@@ -147,14 +147,15 @@ func missingFromCustomPath(env []string, name string) string {
 // When sctx.Env overrides PATH, the binary is resolved from the overridden PATH
 // so that tests can inject fake binaries without modifying the process environment.
 func stepCmd(sctx *pipeline.StepContext, name string, args ...string) *exec.Cmd {
-	return stepCmdContext(sctx, sctx.Ctx, name, args...)
+	return stepCmdIn(sctx, sctx.Ctx, sctx.WorkDir, name, args...)
 }
 
-func stepCmdContext(sctx *pipeline.StepContext, ctx context.Context, name string, args ...string) *exec.Cmd {
+// stepCmdIn is stepCmd for a command that runs under ctx and starts in dir.
+func stepCmdIn(sctx *pipeline.StepContext, ctx context.Context, dir, name string, args ...string) *exec.Cmd {
 	resolved := name
 	missingFromPath := false
 	if len(sctx.Env) > 0 && !hasExecutablePathSeparator(name) {
-		if candidate := findInCustomPath(sctx.WorkDir, sctx.Env, name); candidate != "" {
+		if candidate := findInCustomPath(dir, sctx.Env, name); candidate != "" {
 			resolved = candidate
 		} else if _, ok := envValue(sctx.Env, "PATH"); ok {
 			resolved = missingFromCustomPath(sctx.Env, name)
@@ -162,7 +163,7 @@ func stepCmdContext(sctx *pipeline.StepContext, ctx context.Context, name string
 		}
 	}
 	cmd := exec.CommandContext(ctx, resolved, args...)
-	cmd.Dir = sctx.WorkDir
+	cmd.Dir = dir
 	winproc.Harden(cmd)
 	if env := stepEnvironment(sctx); env != nil {
 		cmd.Env = env
@@ -258,20 +259,39 @@ func stepGatePushCommit(sctx *pipeline.StepContext, remote, commitSHA, ref, expe
 	return err
 }
 
-// stepCLIAvailable checks whether the provider CLI binary is available,
-// respecting any custom PATH in sctx.Env.
-func stepCLIAvailable(sctx *pipeline.StepContext, provider scm.Provider) bool {
-	return stepExecutableAvailable(sctx, provider.CLIName())
+// providerDir is where a run's provider CLIs start. On a gate that keeps its
+// refs as reftable, and on any gate when a launcher is set, that is the gate's
+// forge directory, so that no CLI, and no git it starts, meets the worktree, a
+// bare repository or reftable. Otherwise, and without a gate, it is the
+// worktree.
+func providerDir(sctx *pipeline.StepContext) (string, error) {
+	if sctx.GateDir == "" {
+		return sctx.WorkDir, nil
+	}
+	if sctx.Config == nil || sctx.Config.CommandLauncher == "" {
+		if tables, err := os.Stat(filepath.Join(sctx.GateDir, "reftable")); err != nil || !tables.IsDir() {
+			return sctx.WorkDir, nil
+		}
+	}
+	return git.ForgeDir(sctx.Ctx, sctx.GateDir)
 }
 
-func stepExecutableAvailable(sctx *pipeline.StepContext, name string) bool {
+// stepCLIAvailable checks whether the provider CLI binary is available to a
+// command that starts in dir, respecting any custom PATH in sctx.Env.
+func stepCLIAvailable(sctx *pipeline.StepContext, dir string, provider scm.Provider) bool {
+	return stepExecutableAvailable(sctx, dir, provider.CLIName())
+}
+
+// stepExecutableAvailable is stepCLIAvailable for an executable's name or path;
+// a relative path is looked for under dir.
+func stepExecutableAvailable(sctx *pipeline.StepContext, dir, name string) bool {
 	if name == "" {
 		return false
 	}
 	if hasExecutablePathSeparator(name) {
 		candidate := name
-		if !filepath.IsAbs(candidate) && sctx.WorkDir != "" {
-			candidate = filepath.Join(sctx.WorkDir, candidate)
+		if !filepath.IsAbs(candidate) && dir != "" {
+			candidate = filepath.Join(dir, candidate)
 		}
 		fi, err := os.Stat(candidate)
 		return err == nil && pathCandidateUsable(runtime.GOOS, candidate, fi)
@@ -280,7 +300,7 @@ func stepExecutableAvailable(sctx *pipeline.StepContext, name string) bool {
 		_, err := exec.LookPath(name)
 		return err == nil
 	}
-	if candidate := findInCustomPath(sctx.WorkDir, sctx.Env, name); candidate != "" {
+	if candidate := findInCustomPath(dir, sctx.Env, name); candidate != "" {
 		return true
 	}
 	_, ok := envValue(sctx.Env, "PATH")
@@ -302,8 +322,11 @@ func stepAuthConfigured(sctx *pipeline.StepContext, provider scm.Provider) bool 
 	if len(args) == 0 {
 		return false
 	}
-	cmd := stepCmd(sctx, args[0], args[1:]...)
-	return cmd.Run() == nil
+	dir, err := providerDir(sctx)
+	if err != nil {
+		return false
+	}
+	return stepCmdIn(sctx, sctx.Ctx, dir, args[0], args[1:]...).Run() == nil
 }
 
 // runShellCommand executes a shell command and returns stdout+stderr, exit code, and error.
