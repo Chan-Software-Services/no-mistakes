@@ -55,6 +55,10 @@ func processRunning(pid int) (bool, error) {
 	if err == nil {
 		state, err := processState(pid)
 		if err != nil {
+			// ps fails for a process reaped since the signal above.
+			if errors.Is(syscall.Kill(pid, 0), syscall.ESRCH) {
+				return false, nil
+			}
 			return false, err
 		}
 		if strings.HasPrefix(state, "Z") {
