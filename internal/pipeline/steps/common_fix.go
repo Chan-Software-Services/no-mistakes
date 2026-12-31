@@ -209,9 +209,11 @@ func normalizeReviewedPath(value string) string {
 // clobber and shipped it. A forward-only agent commit (git rebase --continue,
 // etc.) keeps the recorded head as an ancestor and is allowed; a divergent
 // (sibling) reset or a backward reset both trip this guard. A step that fails it
-// at entry does no work, and a later failure leaves the recorded head where it
-// was. A git call that failed because sctx.Ctx ended says nothing about the
-// head: the error then wraps the context's instead of reporting a rewrite.
+// at entry does none of its own work (CI first undoes an interrupted merge or
+// rebase), and a caller that fails it later returns before it advances the
+// recorded head itself. A git call that failed because sctx.Ctx ended says
+// nothing about the head: the error then wraps the context's instead of
+// reporting a rewrite.
 func assertPipelineHeadContinuity(sctx *pipeline.StepContext, stepName types.StepName) error {
 	recorded := strings.TrimSpace(sctx.Run.HeadSHA)
 	if recorded == "" {

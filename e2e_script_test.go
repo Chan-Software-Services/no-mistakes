@@ -131,7 +131,7 @@ func TestE2EScriptRunsTheWholeSuiteByDefault(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("scripts/e2e.sh exited %d:\n%s", code, out)
 	}
-	want := []string{"test -tags=e2e -count=1 -timeout 1800s ./internal/e2e/... ./internal/pipeline/steps/..."}
+	want := []string{"test -tags=e2e -count=1 -timeout 13800s ./internal/e2e/... ./internal/pipeline/steps/..."}
 	if !slices.Equal(tests, want) {
 		t.Fatalf("go test invocations = %q, want %q", tests, want)
 	}
