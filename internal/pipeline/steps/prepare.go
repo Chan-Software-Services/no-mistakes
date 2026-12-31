@@ -12,6 +12,7 @@ import (
 	"github.com/kunchenguid/no-mistakes/internal/git"
 	"github.com/kunchenguid/no-mistakes/internal/pipeline"
 	"github.com/kunchenguid/no-mistakes/internal/types"
+	"github.com/kunchenguid/no-mistakes/internal/worktrees"
 )
 
 var (
@@ -236,6 +237,11 @@ func preparationSubmodules(ctx context.Context, workDir string) ([]preparationSu
 			return err
 		}
 		for _, path := range registered {
+			// Preparation runs git in every initialized submodule, so each path
+			// must resolve inside the worktree.
+			if full := filepath.Join(parentWorkDir, path); !worktrees.Contains(workDir, full) {
+				return fmt.Errorf("submodule path %q resolves outside the worktree", full)
+			}
 			initialized := submoduleWorktreeInitialized(parentWorkDir, path)
 			submodules = append(submodules, preparationSubmodule{parentWorkDir: parentWorkDir, path: path, initialized: initialized})
 			if initialized {

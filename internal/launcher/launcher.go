@@ -20,7 +20,8 @@ import (
 const RefusedExitCode = 125
 
 // ErrNotStarted is matched by an error that says a program did not start: the
-// launcher started nothing, or which launcher applies is not known.
+// launcher started nothing, which launcher applies is not known, or the
+// directory Leaves a run worktree path while a launcher is set.
 var ErrNotStarted = errors.New("not started")
 
 type unresolvedError struct{ error }
@@ -51,13 +52,19 @@ func SetResolver(resolve func(dir string) (Run, bool, error)) {
 
 // ForDir returns the run whose Dir is dir or above it: the context's, else the
 // resolver's. An empty dir is no run's, whichever directory the process is in.
-// An error is ErrNotStarted: dir's launcher is not known.
+// An error is ErrNotStarted: dir's launcher is not known, or dir Leaves the
+// context's run, which has a launcher.
 func ForDir(ctx context.Context, dir string) (Run, bool, error) {
 	if dir == "" {
 		return Run{}, false, nil
 	}
-	if run, ok := ctx.Value(runKey{}).(Run); ok && within(dir, run.Dir) {
-		return run, true, nil
+	if run, ok := ctx.Value(runKey{}).(Run); ok {
+		if within(dir, run.Dir) {
+			return run, true, nil
+		}
+		if run.Path != "" && Leaves(dir, run.Dir) {
+			return Run{}, false, unresolvedError{LeavesError(dir, run.Dir)}
+		}
 	}
 	if resolve := fallback.Load(); resolve != nil && *resolve != nil {
 		run, inRun, err := (*resolve)(dir)
@@ -77,6 +84,36 @@ func within(dir, root string) bool {
 	}
 	rel, err := filepath.Rel(resolveExisting(root), resolveExisting(dir))
 	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
+// Leaves reports whether dir is written at or below root and resolves outside
+// it. With a launcher, no program starts in such a directory, wrapped or not.
+func Leaves(dir, root string) bool {
+	_, written := WrittenBelow(dir, root)
+	return written && !within(dir, root)
+}
+
+// LeavesError says why nothing starts in a dir that Leaves root.
+func LeavesError(dir, root string) error {
+	return fmt.Errorf("%s resolves outside %s, the run worktree path it is written below", dir, root)
+}
+
+// WrittenBelow returns the path from root to dir as the two are written, with
+// no symlink resolved, and whether dir is root or below it that way.
+func WrittenBelow(dir, root string) (string, bool) {
+	if dir == "" || root == "" {
+		return "", false
+	}
+	absDir, dirErr := filepath.Abs(dir)
+	absRoot, rootErr := filepath.Abs(root)
+	if dirErr != nil || rootErr != nil {
+		return "", false
+	}
+	rel, err := filepath.Rel(absRoot, absDir)
+	if err != nil || !filepath.IsLocal(rel) {
+		return "", false
+	}
+	return rel, true
 }
 
 // resolveExisting resolves the symlinks of the longest part of path that exists, and
@@ -112,8 +149,9 @@ func (e *RefusedError) Error() string {
 // Is makes a refusal an ErrNotStarted.
 func (e *RefusedError) Is(target error) bool { return target == ErrNotStarted }
 
-// Wrap makes cmd start through the launcher, without logins. No-op without a
-// Path. A launcher that is not an executable file is a *RefusedError.
+// Wrap makes cmd start through the launcher, without the login variables.
+// No-op without a Path. A launcher that is not an executable file is a
+// *RefusedError.
 func (r Run) Wrap(cmd *exec.Cmd) error {
 	if r.Path == "" {
 		return nil

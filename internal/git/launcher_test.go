@@ -393,3 +393,52 @@ func TestWorktreeHead(t *testing.T) {
 		})
 	}
 }
+
+func TestWorktreeGitIsNotStartedWhereTheDirectoryResolvesOutsideTheWorktree(t *testing.T) {
+	w := newRunWorktree(t, nil)
+	path, records := recordingLauncher(t)
+	ctx := w.context(path)
+	if err := WorktreeAdd(ctx, w.gate, w.wt, "main"); err != nil {
+		t.Fatalf("WorktreeAdd: %v", err)
+	}
+	outside := evalDir(t, initTestRepo(t))
+	link := filepath.Join(w.wt, "link")
+	if err := os.Symlink(outside, link); err != nil {
+		t.Fatal(err)
+	}
+	before := len(records())
+
+	for _, dir := range []string{link, filepath.Join(link, "below")} {
+		if _, err := Run(ctx, dir, "tag", "made"); !errors.Is(err, launcher.ErrNotStarted) {
+			t.Errorf("git in %s: error = %v, want it not started", dir, err)
+		}
+	}
+	if got := run(t, outside, "git", "tag", "--list"); got != "" {
+		t.Errorf("git ran outside the worktree: tags = %q", got)
+	}
+	if got := records()[before:]; len(got) != 0 {
+		t.Errorf("starts = %v, want none", got)
+	}
+
+	// With no launcher every git starts as it does outside a run.
+	got, err := Run(w.context(""), link, "rev-parse", "--show-toplevel")
+	if err != nil || got != outside {
+		t.Errorf("git with no launcher = %q, %v, want %q", got, err, outside)
+	}
+}
+
+func TestWorktreeGitRedactsTheLaunchersReason(t *testing.T) {
+	w := newRunWorktree(t, nil)
+	if err := WorktreeAdd(w.context(""), w.gate, w.wt, "main"); err != nil {
+		t.Fatalf("WorktreeAdd: %v", err)
+	}
+	refusing := writeStandIn(t, "refusing", "echo 'refused https://user:secret@host/x' >&2\nexit 125\n")
+
+	_, err := Run(w.context(refusing), w.wt, "status")
+	if !errors.Is(err, launcher.ErrNotStarted) || !strings.Contains(err.Error(), "@host/x") {
+		t.Fatalf("status error = %v, want the launcher's refusal with its reason", err)
+	}
+	if strings.Contains(err.Error(), "secret") {
+		t.Errorf("status error = %v, want the URL's login redacted", err)
+	}
+}

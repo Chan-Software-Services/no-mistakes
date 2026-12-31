@@ -248,7 +248,7 @@ func stepGitRunRawIn(sctx *pipeline.StepContext, dir string, args ...string) (st
 		if ee, ok := err.(*exec.ExitError); ok {
 			stderr = strings.TrimSpace(string(ee.Stderr))
 		}
-		err = run.Refusal(cmd, err, stderr)
+		err = run.Refusal(cmd, err, safeurl.RedactText(stderr))
 		return "", fmt.Errorf("git %s: %w: %s", safeurl.RedactText(strings.Join(args, " ")), err, safeurl.RedactText(stderr))
 	}
 	return string(out), nil

@@ -141,16 +141,16 @@ func runInDirWithEnvAndInputRaw(ctx context.Context, dir string, extraEnv []stri
 			err = fmt.Errorf("%w (%v)", ctxErr, err)
 		}
 		// A launcher that did not start git is not git's exit status.
-		err = run.Refusal(cmd, err, stderr.String())
+		err = run.Refusal(cmd, err, safeurl.RedactText(stderr.String()))
 		return nil, fmt.Errorf("git %s: %w: %s", safeurl.RedactText(strings.Join(args, " ")), err, safeurl.RedactText(strings.TrimSpace(stderr.String())))
 	}
 	return out, nil
 }
 
 // RefuseRemoteInWorktree refuses a git command that reaches a remote, for a
-// run's worktree. Git there has no login, so such a command runs in the gate
-// repository. The subcommand is the first word that is neither an option nor
-// the value of one.
+// run's worktree. With a launcher, git there starts without the login
+// variables, so such a command runs in the gate repository. The subcommand is
+// the first word that is neither an option nor the value of one.
 func RefuseRemoteInWorktree(args []string) error {
 	for i := 0; i < len(args); i++ {
 		switch arg := args[i]; {

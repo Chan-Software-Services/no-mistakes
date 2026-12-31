@@ -466,3 +466,49 @@ func TestClassificationReportsGitThatDidNotStart(t *testing.T) {
 		})
 	}
 }
+
+func TestRunWorktreeResolverRefusesADirectoryThatResolvesOutsideItsWorktree(t *testing.T) {
+	p, d := newTestDaemonHome(t)
+	repo, head := setupTestGitRepo(t, p, d, "repo1")
+	_, inDefault := addRunWorktree(t, p, d, repo.ID, head, "", types.RunRunning)
+	_, sibling := addRunWorktree(t, p, d, repo.ID, head, "", types.RunRunning)
+	_, elsewhere := addRunWorktree(t, p, d, repo.ID, head, t.TempDir(), types.RunRunning)
+	outside := t.TempDir()
+	gitCmd(t, outside, "init")
+	link := func(target, name string) string {
+		if err := os.Symlink(target, name); err != nil {
+			t.Fatal(err)
+		}
+		return name
+	}
+	dirs := []string{
+		link(outside, filepath.Join(p.WorktreesDir(), repo.ID, "linked")),
+		link(outside, filepath.Join(inDefault, "out")),
+		link(outside, filepath.Join(elsewhere, "out")),
+		link(elsewhere, filepath.Join(inDefault, "other")),
+		link(p.RepoDir(repo.ID), filepath.Join(inDefault, "gate")),
+		link(sibling, filepath.Join(inDefault, "sibling")),
+		link(inDefault, filepath.Join(elsewhere, "default")),
+	}
+	resolve := runWorktreeResolver(p, d)
+
+	// With no launcher nothing is refused.
+	for _, dir := range dirs {
+		if _, _, err := resolve(dir); err != nil {
+			t.Errorf("resolve %s with no launcher: %v", dir, err)
+		}
+	}
+
+	path, records := standInLauncher(t)
+	setCommandLauncher(t, p, path)
+	useRunWorktreeResolver(t, p, d)
+	before := len(records())
+	for _, dir := range dirs {
+		if _, err := git.Run(context.Background(), dir, "tag", "made"); !errors.Is(err, launcher.ErrNotStarted) {
+			t.Errorf("git in %s: error = %v, want it not started", dir, err)
+		}
+	}
+	if got := records()[before:]; len(got) != 0 {
+		t.Errorf("starts = %q, want none", got)
+	}
+}

@@ -249,6 +249,7 @@ With the setting, these start through the launcher:
 Each starts as `<launcher> <program> <arguments...>`, for example `/opt/example/bin/start-command sh -c "go test ./..."`, without the logins [listed below](#removed-variables).
 Agents do not start through it (see [`agent_path_override`](#agent_path_override)).
 Neither do the provider CLIs, or the git that runs in the gate, where every `fetch`, `push` and `ls-remote` of a run starts, so they keep their logins.
+With the setting, Git asked to run at a path below the run's worktree that resolves outside it does not start.
 `no-mistakes eval` and the CLI's git in your own checkout belong to no gate run and do not use it.
 
 The value is the path of one program, with no arguments; a path with spaces is still one path.
@@ -295,6 +296,7 @@ Without the setting, nothing is removed.
 
 - A checkout filter or a commit signature that needs a login does not work behind the launcher.
 - Logins kept in files are not removed.
+- A login in the gate's `origin` URL is not removed, since Git in the worktree reads the gate's `config`; use a credential helper or SSH with this setting instead.
 - Git behind the launcher does not see a global git config that is found only through `XDG_CONFIG_HOME` or `GIT_CONFIG_GLOBAL`, unless the launcher passes that variable on.
 - A relative [`forgejo_axi_path`](#forgejo_axi_path) with a slash in it is not found.
 

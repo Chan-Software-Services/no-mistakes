@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -352,5 +353,80 @@ func TestStepGitLauncherRefusalIsNotAnExitStatusAnswer(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "launch: no") {
 		t.Errorf("error %q does not carry the launcher's line", err)
+	}
+}
+
+// setupLinkedSubmodulePath returns a repository whose head registers the
+// submodule path "link", a link to a throwaway repository outside it.
+func setupLinkedSubmodulePath(t *testing.T) (dir, baseSHA, headSHA, outside string) {
+	t.Helper()
+	dir, baseSHA, _ = setupGitRepo(t)
+	outside = t.TempDir()
+	gitCmd(t, outside, "init", "-b", "main")
+	if err := os.WriteFile(filepath.Join(outside, "tracked.txt"), []byte("outside\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitCmd(t, outside, "add", "tracked.txt")
+	gitCmd(t, outside, "commit", "-m", "outside")
+	if err := os.Symlink(outside, filepath.Join(dir, "link")); err != nil {
+		t.Fatal(err)
+	}
+	modules := "[submodule \"link\"]\n\tpath = link\n\turl = ./link\n"
+	if err := os.WriteFile(filepath.Join(dir, ".gitmodules"), []byte(modules), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitCmd(t, dir, "add", ".gitmodules", "link")
+	gitCmd(t, dir, "commit", "-m", "add link")
+	return dir, baseSHA, gitCmd(t, dir, "rev-parse", "HEAD"), outside
+}
+
+func TestEnsurePrepared_RefusesASubmodulePathThatResolvesOutsideTheWorktree(t *testing.T) {
+	for _, launched := range []bool{false, true} {
+		t.Run(fmt.Sprintf("launcher=%t", launched), func(t *testing.T) {
+			dir, baseSHA, headSHA, outside := setupLinkedSubmodulePath(t)
+			tracked := filepath.Join(outside, "tracked.txt")
+			sctx := newPreparationTestContext(t, nil, dir, baseSHA, headSHA, config.Commands{Prepare: "echo changed >> '" + tracked + "'"})
+			sctx.Shared = &pipeline.RunShared{}
+			if launched {
+				launch, _ := recordingLauncher(t)
+				sctx.Config.CommandLauncher = launch
+				sctx.Ctx = launcher.WithRun(sctx.Ctx, launcher.Run{Dir: dir, Path: launch})
+			}
+			trace := filepath.Join(t.TempDir(), "trace")
+			t.Setenv("GIT_TRACE2_EVENT", trace)
+
+			err := ensurePrepared(sctx, types.StepTest)
+			if err == nil || !strings.Contains(err.Error(), "outside the worktree") {
+				t.Errorf("ensurePrepared = %v, want the submodule path refused", err)
+			}
+			if got := readFile(t, tracked); got != "outside\n" {
+				t.Errorf("outside file = %q, want it as before", got)
+			}
+			realOutside, err := filepath.EvalSymlinks(outside)
+			if err != nil {
+				t.Fatal(err)
+			}
+			traced := readFile(t, trace)
+			if !strings.Contains(traced, `"event":"def_repo"`) {
+				t.Fatalf("the trace names no repository: %s", traced)
+			}
+			if strings.Contains(traced, `"worktree":"`+realOutside+`"`) {
+				t.Error("git started in the repository outside the worktree")
+			}
+		})
+	}
+}
+
+func TestStepGitRedactsTheLaunchersReason(t *testing.T) {
+	dir, baseSHA, headSHA := setupGitRepo(t)
+	sctx := newTestContext(t, &mockAgent{name: "test"}, dir, baseSHA, headSHA, config.Commands{})
+	sctx.Config.CommandLauncher = writeLauncher(t, "echo 'refused https://user:secret@host/x' >&2\nexit 125")
+
+	_, err := stepGitRunRawIn(sctx, dir, "status")
+	if !errors.Is(err, launcher.ErrNotStarted) || !strings.Contains(err.Error(), "@host/x") {
+		t.Fatalf("status error = %v, want the launcher's refusal with its reason", err)
+	}
+	if strings.Contains(err.Error(), "secret") {
+		t.Errorf("status error = %v, want the URL's login redacted", err)
 	}
 }
