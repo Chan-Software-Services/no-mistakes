@@ -212,7 +212,7 @@ func TestCleanupOrphanWorktreesReapsTheCrashedRunsDockerObjects(t *testing.T) {
 	active := placeCleanupRun(t, d, repo.ID, defaultTree, types.RunRunning)
 	runID := filepath.Base
 
-	cleanupOrphanWorktrees(d, p, leftoverRecordedRunWorktrees(d, p))
+	cleanupOrphanWorktrees(d, p, leftoverRecordedRunWorktrees(d, p), nil)
 
 	for _, dir := range []string{crashed, finished} {
 		if got := dockerReaps.reasonsFor(runID(dir)); !slices.Equal(got, []string{"worktree_cleanup"}) {
