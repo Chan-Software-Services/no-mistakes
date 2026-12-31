@@ -67,7 +67,9 @@ That `--force` override is available only to an ordinary top-level caller. A
 process descended from an active validation-step agent cannot start, stop,
 restart, or update the daemon; recursive containment refuses the command before
 any lifecycle mutation, with no `--force` or `--yes` bypass.
-While no daemon answers (not running, or silent), only the caller's working directory is checked, so the rule then holds only for a caller inside a registered gate's worktree.
+While a daemon does not answer, these commands walk the caller's process ancestry themselves, and refuse a process descended from the recorded daemon or from the agent of an active step.
+The recorded daemon counts only when its start time matches the record, and the agents of active steps only when the database can be read.
+While the daemon is not running, only the caller's working directory is checked, so the rule then holds only for a caller inside a registered gate's worktree.
 Every invocation of `daemon stop`, `daemon restart`, or `update` - forced or not - logs the caller's PID, parent PID, and parent command line to `~/.no-mistakes/logs/cli.log` so a later incident can identify which agent or process triggered it.
 
 The daemon writes an identity record to `~/.no-mistakes/daemon.pid` and listens on a Unix socket at `~/.no-mistakes/socket`. On Windows, it uses a localhost TCP listener and a protected endpoint file at the same path. CLI clients bound how long they wait for that socket to accept a connection with `daemon_connect_timeout` (default `3s`, override with `NM_DAEMON_CONNECT_TIMEOUT`), so a daemon process that is alive but stuck fails the connection instead of hanging the caller; see [Troubleshooting](/no-mistakes/guides/troubleshooting/#check-for-stale-artifacts).
