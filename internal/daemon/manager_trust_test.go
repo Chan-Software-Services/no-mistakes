@@ -65,11 +65,58 @@ func TestLoadRecoveredConfig_BoundsFetchAndFailsClosed(t *testing.T) {
 	}
 }
 
+// TestTrustedConfigIsReadFromTheGate: the trusted default branch is fetched and
+// read in the gate, whatever repository the run's worktree names.
+func TestTrustedConfigIsReadFromTheGate(t *testing.T) {
+	p := paths.WithRoot(t.TempDir())
+	if err := p.EnsureDirs(); err != nil {
+		t.Fatal(err)
+	}
+	d, err := db.Open(p.DB())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { d.Close() })
+	repo, _ := setupTestGitRepo(t, p, d, "trusted-read")
+	head := commitDefaultBranchConfig(t, repo.WorkingPath, "commands:\n  lint: echo gate-lint\n")
+	run, err := d.InsertRun(repo.ID, "feature", head, head)
+	if err != nil {
+		t.Fatal(err)
+	}
+	workDir := p.WorktreeDir(repo.ID, run.ID)
+	gitCmd(t, p.RepoDir(repo.ID), "worktree", "add", "--detach", workDir, head)
+
+	// Another repository, its own origin, with other commands on its default
+	// branch; the run's worktree is then made to name it.
+	other := t.TempDir()
+	gitCmd(t, other, "init", "--initial-branch=main")
+	gitCmd(t, other, "config", "user.email", "test@test.com")
+	gitCmd(t, other, "config", "user.name", "Test")
+	gitCmd(t, other, "config", "commit.gpgsign", "false")
+	if err := os.WriteFile(filepath.Join(other, ".no-mistakes.yaml"), []byte("commands:\n  lint: echo other-lint\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitCmd(t, other, "add", ".")
+	gitCmd(t, other, "commit", "-m", "other commands")
+	gitCmd(t, other, "remote", "add", "origin", other)
+	if err := os.WriteFile(filepath.Join(workDir, ".git"), []byte("gitdir: "+filepath.Join(other, ".git")+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg, err := NewRunManager(d, p, nil).loadRecoveredConfig(context.Background(), run, repo, workDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Commands.Lint != "echo gate-lint" {
+		t.Fatalf("commands.lint = %q, want the gate's %q", cfg.Commands.Lint, "echo gate-lint")
+	}
+}
+
 // TestLoadTrustedRepoConfig_FailClosedOnFetchFailure is the regression test for
 // the supply-chain RCE review item #1: when the default-branch fetch fails,
 // startRun passes an empty trustedSHA, and loadTrustedRepoConfig MUST return
 // nil even though a (potentially stale) origin/<default> ref is still present
-// in the worktree's shared refs. Reading that stale ref would run a command
+// in the gate. Reading that stale ref would run a command
 // the live default branch has already removed. EffectiveRepoConfig then forces
 // empty commands, so the stale command does not run.
 func TestLoadTrustedRepoConfig_FailClosedOnFetchFailure(t *testing.T) {
@@ -98,27 +145,19 @@ func TestLoadTrustedRepoConfig_FailClosedOnFetchFailure(t *testing.T) {
 
 	bare := filepath.Join(t.TempDir(), "bare.git")
 	gitCmd(t, "", "init", "--bare", bare)
-	// The gate bare repo is its own origin so the linked worktree can fetch
-	// main exactly the way startRun does.
+	// The gate bare repo is its own origin, so it can fetch main exactly the way
+	// startRun does.
 	if err := git.AddRemote(ctx, bare, "origin", bare); err != nil {
 		t.Fatalf("add origin to bare: %v", err)
 	}
 	gitCmd(t, src, "remote", "add", "origin", bare)
 	gitCmd(t, src, "push", "origin", "HEAD:refs/heads/main")
 
-	// Linked worktree sharing the bare repo's refs and config.
-	wt := filepath.Join(t.TempDir(), "wt")
-	headSHA := gitOutput(t, src, "rev-parse", "HEAD")
-	if err := git.WorktreeAdd(ctx, bare, wt, headSHA); err != nil {
-		t.Fatalf("WorktreeAdd: %v", err)
-	}
-
-	// A previous successful fetch left origin/main present in the shared
-	// refs — this is the stale ref the old code read after a fetch failure.
-	if err := git.FetchRemoteBranch(ctx, wt, "origin", "main"); err != nil {
+	// A previous successful fetch left origin/main present in the gate — this is the stale ref the old code read after a fetch failure.
+	if err := git.FetchRemoteBranch(ctx, bare, "origin", "main"); err != nil {
 		t.Fatalf("prime origin/main: %v", err)
 	}
-	ok, err := git.RefExists(ctx, wt, "origin/main")
+	ok, err := git.RefExists(ctx, bare, "origin/main")
 	if err != nil {
 		t.Fatalf("RefExists origin/main: %v", err)
 	}
@@ -129,7 +168,7 @@ func TestLoadTrustedRepoConfig_FailClosedOnFetchFailure(t *testing.T) {
 	// THE REGRESSION: fetch "failed" → startRun passes an empty trustedSHA.
 	// Even with origin/main present and carrying the stale command, the
 	// trusted config must be nil so the stale command cannot run.
-	got := loadTrustedRepoConfig(ctx, wt, "", "test-run")
+	got := loadTrustedRepoConfig(ctx, bare, "", "test-run")
 	if got != nil {
 		t.Fatalf("expected nil trusted config on empty SHA (fetch failure); got commands.lint=%q", got.Commands.Lint)
 	}
@@ -169,7 +208,6 @@ func TestLoadTrustedRepoConfig_PinnedSHAReadsFreshDefaultBranch(t *testing.T) {
 	}
 	gitCmd(t, src, "add", ".")
 	gitCmd(t, src, "commit", "-m", "stale command A")
-	staleSHA := gitOutput(t, src, "rev-parse", "HEAD")
 
 	bare := filepath.Join(t.TempDir(), "bare.git")
 	gitCmd(t, "", "init", "--bare", bare)
@@ -189,14 +227,10 @@ func TestLoadTrustedRepoConfig_PinnedSHAReadsFreshDefaultBranch(t *testing.T) {
 	gitCmd(t, src, "push", "origin", "HEAD:refs/heads/main")
 	freshSHA := gitOutput(t, src, "rev-parse", "HEAD")
 
-	wt := filepath.Join(t.TempDir(), "wt")
-	if err := git.WorktreeAdd(ctx, bare, wt, staleSHA); err != nil {
-		t.Fatalf("WorktreeAdd: %v", err)
-	}
-	if err := git.FetchRemoteBranch(ctx, wt, "origin", "main"); err != nil {
+	if err := git.FetchRemoteBranch(ctx, bare, "origin", "main"); err != nil {
 		t.Fatalf("fetch main: %v", err)
 	}
-	resolved, err := git.ResolveRef(ctx, wt, "refs/remotes/origin/main")
+	resolved, err := git.ResolveRef(ctx, bare, "refs/remotes/origin/main")
 	if err != nil {
 		t.Fatalf("resolve origin/main: %v", err)
 	}
@@ -204,7 +238,7 @@ func TestLoadTrustedRepoConfig_PinnedSHAReadsFreshDefaultBranch(t *testing.T) {
 		t.Fatalf("resolved SHA %s != fresh default-branch tip %s", resolved, freshSHA)
 	}
 
-	trusted := loadTrustedRepoConfig(ctx, wt, resolved, "test-run")
+	trusted := loadTrustedRepoConfig(ctx, bare, resolved, "test-run")
 	if trusted == nil {
 		t.Fatal("expected trusted config at the pinned fresh SHA")
 	}
