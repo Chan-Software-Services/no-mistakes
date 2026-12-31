@@ -432,27 +432,38 @@ func savePreparationIndex(indexPath, snapshot string, runFolders ...string) (os.
 // name below the one of runFolders it is in, and refuses a dir in none of them.
 func openPreparationIndexDir(dir string, runFolders []string) (*os.Root, error) {
 	for _, folder := range runFolders {
-		// git reports a gitfile's target resolved, and the .git of a repository
-		// cloned in place by the worktree's path as given. Only the folders above
-		// folder are resolved, so a link at folder itself is still refused.
-		bases := []string{folder}
-		if parent, err := filepath.EvalSymlinks(filepath.Dir(folder)); err == nil {
-			bases = append(bases, filepath.Join(parent, filepath.Base(folder)))
+		name, ok := preparationNameBelow(folder, dir)
+		if !ok {
+			continue
 		}
-		for _, base := range bases {
-			name, err := filepath.Rel(base, dir)
-			if err != nil || !filepath.IsLocal(name) {
-				continue
-			}
-			root, err := nofollow.Open(base)
-			if err != nil {
-				return nil, err
-			}
-			defer root.Close()
-			return nofollow.OpenSubdir(root, name)
+		root, err := nofollow.Open(folder)
+		if err != nil {
+			return nil, err
 		}
+		defer root.Close()
+		return nofollow.OpenSubdir(root, name)
 	}
 	return nil, errors.New("git reports the index outside the run's worktree and the gate's folder for it, so it is not read")
+}
+
+// preparationNameBelow returns the name of dir below folder, where dir is folder
+// or in it. folder is known by which folder it is, not by how its path is
+// spelled: git may reach it by another path, as through a link or a Windows
+// junction above it.
+func preparationNameBelow(folder, dir string) (string, bool) {
+	want, err := os.Stat(folder)
+	if err != nil {
+		return "", false
+	}
+	for base := dir; ; base = filepath.Dir(base) {
+		if info, err := os.Stat(base); err == nil && os.SameFile(want, info) {
+			name, err := filepath.Rel(base, dir)
+			return name, err == nil
+		}
+		if filepath.Dir(base) == base {
+			return "", false
+		}
+	}
 }
 
 // savePreparationUntracked copies the untracked paths of the repository at

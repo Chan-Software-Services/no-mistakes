@@ -108,6 +108,24 @@ func TestSavePreparationIndex_RefusesALinkedFolderBelowTheAdminFolder(t *testing
 	}
 }
 
+func TestSavePreparationIndex_RefusesALinkAtTheRunsFolder(t *testing.T) {
+	target, folder := t.TempDir(), filepath.Join(t.TempDir(), "run")
+	if err := os.WriteFile(filepath.Join(target, "index"), []byte(outsideText), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, folder); err != nil {
+		t.Skipf("needs symlinks: %v", err)
+	}
+	snapshot := filepath.Join(t.TempDir(), "index")
+
+	if _, err := savePreparationIndex(filepath.Join(folder, "index"), snapshot, folder); err == nil {
+		t.Error("no error for a link at the run's folder")
+	}
+	if data, err := os.ReadFile(snapshot); err == nil {
+		t.Errorf("the snapshot holds %q", data)
+	}
+}
+
 func TestSavePreparationIndex_RefusesAnIndexOutsideTheRunsFolders(t *testing.T) {
 	adm, outside := t.TempDir(), t.TempDir()
 	index := filepath.Join(outside, "index")
@@ -121,6 +139,31 @@ func TestSavePreparationIndex_RefusesAnIndexOutsideTheRunsFolders(t *testing.T) 
 	}
 	if data, err := os.ReadFile(snapshot); err == nil {
 		t.Errorf("the snapshot holds %q", data)
+	}
+}
+
+// The run's folder is known by which folder it is, not by how its path is
+// spelled: here the path to the index goes through a link to the folder above it.
+func TestSavePreparationIndex_ReadsAnIndexNamedByAnotherPathToTheRunsFolder(t *testing.T) {
+	above := t.TempDir()
+	adm := filepath.Join(above, "real", "adm")
+	if err := os.MkdirAll(adm, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(adm, "index"), []byte("the index"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	alias := filepath.Join(above, "alias")
+	if err := os.Symlink(filepath.Join(above, "real"), alias); err != nil {
+		t.Skipf("needs symlinks: %v", err)
+	}
+	snapshot := filepath.Join(t.TempDir(), "index")
+
+	if _, err := savePreparationIndex(filepath.Join(alias, "adm", "index"), snapshot, adm); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(snapshot); err != nil || string(data) != "the index" {
+		t.Errorf("the snapshot holds %q (error %v)", data, err)
 	}
 }
 

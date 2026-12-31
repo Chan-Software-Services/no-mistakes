@@ -315,6 +315,24 @@ func TestWorktreeRemoveRefusesADirectoryThatIsNotThisRepositorysWorktree(t *test
 	})
 }
 
+func TestWorktreeAdminEntriesReturnsOnlyTheEntryOfTheWorktreeAskedFor(t *testing.T) {
+	inEachRefFormat(t, func(t *testing.T, format string) {
+		f := newWorktreeRemoveFixture(t, format)
+		other := filepath.Join(t.TempDir(), "run-2")
+		if err := WorktreeAdd(f.ctx, f.bare, other, f.sha); err != nil {
+			t.Fatalf("worktree add: %v", err)
+		}
+
+		got, err := WorktreeAdminEntries(f.bare, f.wt)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(got, []string{f.admin}) {
+			t.Fatalf("admin entries of %s = %q, want only %q", f.wt, got, f.admin)
+		}
+	})
+}
+
 func TestWorktreeRemoveFromANonBareRepository(t *testing.T) {
 	ctx := context.Background()
 	work := initTestRepo(t)
