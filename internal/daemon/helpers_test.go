@@ -54,6 +54,10 @@ func TestMain(m *testing.M) {
 		time.Sleep(500 * time.Millisecond)
 		os.Exit(0)
 	case "exit":
+		if path := os.Getenv("NM_TEST_EXIT_TIME_FILE"); path != "" {
+			// Last before the exit, so a test can time the wait from it.
+			_ = os.WriteFile(path, []byte(time.Now().Format(time.RFC3339Nano)), 0o644)
+		}
 		os.Exit(23)
 	case "block":
 		// Longer than waitLimit, so a test that waits for this process to be
@@ -557,25 +561,43 @@ func shellQuoteForTest(value string) string {
 	return "'" + strings.ReplaceAll(value, "'", "'\"'\"'") + "'"
 }
 
-func writeSlowMockClaude(t *testing.T, dir string) string {
+// writeHeldMockClaude puts a claude in dir that records that it started and
+// does not answer until releasePath exists. After about two minutes it answers
+// anyway, so a test that fails before it releases leaves no claude behind.
+func writeHeldMockClaude(t *testing.T, dir string) (path, startedPath, releasePath string) {
 	t.Helper()
-	if runtime.GOOS == "windows" {
-		path := filepath.Join(dir, "claude.bat")
-		script := "@echo off\r\ntimeout /t 3 /nobreak >nul\r\necho {\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"structured_output\":{\"summary\":\"slow intent\"}}\r\n"
-		if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		return path
-	}
-	path := filepath.Join(dir, "claude")
+	startedPath = filepath.Join(dir, "started")
+	releasePath = filepath.Join(dir, "release")
+	answer := `{"type":"result","subtype":"success","is_error":false,"structured_output":{"summary":"slow intent"}}`
+	name := "claude"
 	script := `#!/bin/sh
-sleep 3
-printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"structured_output":{"summary":"slow intent"}}'
+: >` + shellQuoteForTest(startedPath) + `
+tries=0
+while [ ! -e ` + shellQuoteForTest(releasePath) + ` ] && [ "$tries" -lt 2400 ]; do
+  sleep 0.05
+  tries=$((tries + 1))
+done
+printf '%s\n' ` + shellQuoteForTest(answer) + `
 `
+	if runtime.GOOS == "windows" {
+		name = "claude.bat"
+		script = "@echo off\r\n" +
+			"type nul > \"" + startedPath + "\"\r\n" +
+			"set /a tries=0\r\n" +
+			":wait\r\n" +
+			"if exist \"" + releasePath + "\" goto answer\r\n" +
+			"if %tries% geq 120 goto answer\r\n" +
+			"set /a tries+=1\r\n" +
+			"ping -n 2 127.0.0.1 >nul\r\n" +
+			"goto wait\r\n" +
+			":answer\r\n" +
+			"echo " + answer + "\r\n"
+	}
+	path = filepath.Join(dir, name)
 	if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	return path
+	return path, startedPath, releasePath
 }
 
 func waitForRunTerminalState(t *testing.T, d *db.DB, runID string) *db.Run {

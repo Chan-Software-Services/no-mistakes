@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -538,19 +539,52 @@ func TestRun_UsesCallerContext(t *testing.T) {
 	}
 }
 
+// signalWriter keeps what is written to it and closes seen once it holds want.
+type signalWriter struct {
+	mu   sync.Mutex
+	buf  bytes.Buffer
+	want []byte
+	seen chan struct{}
+	done bool
+}
+
+func (w *signalWriter) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	n, err := w.buf.Write(p)
+	if !w.done && bytes.Contains(w.buf.Bytes(), w.want) {
+		w.done = true
+		close(w.seen)
+	}
+	return n, err
+}
+
+func (w *signalWriter) String() string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.buf.String()
+}
+
 func TestRun_ContextCancelResetsTerminalTitle(t *testing.T) {
-	var out bytes.Buffer
+	initialTitle := setTerminalTitle("⏸ Setup Push - feat/existing")
+	resetTitle := setTerminalTitle("")
+	out := &signalWriter{want: []byte(initialTitle), seen: make(chan struct{})}
 	cfg := baseConfig(&recorder{})
 	cfg.CurrentBranch = "feat/existing"
 	cfg.NeedsBranch = false
 	cfg.IsDirty = false
 	cfg.DisableInput = true
-	cfg.Output = &out
+	cfg.Output = out
 
 	ctx, cancel := context.WithCancel(context.Background())
 	cfg.Context = ctx
+	// Cancel once the wizard has written its first title. The cap only ends a
+	// run that never writes it, which the assertions below then report.
 	go func() {
-		time.Sleep(50 * time.Millisecond)
+		select {
+		case <-out.seen:
+		case <-time.After(time.Minute):
+		}
 		cancel()
 	}()
 
@@ -562,8 +596,6 @@ func TestRun_ContextCancelResetsTerminalTitle(t *testing.T) {
 		t.Fatalf("Run() error = %v, want wrapped context.Canceled", err)
 	}
 
-	initialTitle := setTerminalTitle("⏸ Setup Push - feat/existing")
-	resetTitle := setTerminalTitle("")
 	if !strings.Contains(out.String(), initialTitle) {
 		t.Fatalf("expected wizard output to include initial title sequence, got %q", out.String())
 	}
