@@ -163,8 +163,7 @@ func publishRunHead(sctx *pipeline.StepContext, headBeingPushed, localRefUpdate 
 	if lastPublished == "" {
 		operatorSubmitted = earlierOperatorSubmissions(sctx, branch)
 	}
-	baseTip := "refs/remotes/origin/" + effectivePRBaseBranch(sctx)
-	decision, err := resolveForcePushDecision(gitRun, pushURL, ref, headBeingPushed, lastPublished, sctx.Run.BaseSHA, baseTip, operatorSubmitted...)
+	decision, err := resolveForcePushDecision(gitRun, pushURL, ref, headBeingPushed, lastPublished, sctx.Run.BaseSHA, fetchedBaseTip(sctx), operatorSubmitted...)
 	if err != nil {
 		return fmt.Errorf("push to %s: %w", pushTarget, err)
 	}
@@ -476,6 +475,24 @@ func earlierOperatorSubmissions(sctx *pipeline.StepContext, branch string) []str
 		return nil
 	}
 	return heads
+}
+
+// fetchedBaseTip names the base branch's tracking ref, which this run's Rebase
+// step fetches. It returns "" when that step is recorded skipped or the run's
+// steps cannot be read: the ref may then be what an earlier run left, and "" only
+// makes the content check stricter.
+func fetchedBaseTip(sctx *pipeline.StepContext) string {
+	steps, err := sctx.DB.GetStepsByRun(sctx.Run.ID)
+	if err != nil {
+		sctx.Log(fmt.Sprintf("warning: could not read this run's steps: %v", err))
+		return ""
+	}
+	for _, step := range steps {
+		if step.StepName == types.StepRebase && step.Status == types.StepStatusSkipped {
+			return ""
+		}
+	}
+	return "refs/remotes/origin/" + effectivePRBaseBranch(sctx)
 }
 
 // lastPublishedHead returns the commit SHA the pipeline last published to this

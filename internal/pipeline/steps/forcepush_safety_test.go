@@ -9,6 +9,7 @@ import (
 
 	"github.com/kunchenguid/no-mistakes/internal/config"
 	"github.com/kunchenguid/no-mistakes/internal/db"
+	"github.com/kunchenguid/no-mistakes/internal/types"
 )
 
 // fileAtRef reports whether path exists in the tree at ref in the given repo.
@@ -564,7 +565,9 @@ func TestPushStep_SecondRewriteWithNoRecordedPublication(t *testing.T) {
 
 // The operator replayed the remote branch's commits onto a newer base, submitted
 // that, and amended it. The head carries those commits by patch-id, though the
-// run's base already holds the replayed copies.
+// run's base already holds the replayed copies. A run that skipped its Rebase
+// step may not have fetched the base branch, so it does not tell the base's later
+// commits apart by the tip the repository holds.
 func TestPushStep_PublishesAnAmendOfReplayedRemoteCommits(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -574,10 +577,14 @@ func TestPushStep_PublishesAnAmendOfReplayedRemoteCommits(t *testing.T) {
 		unseen string
 		// reverted has the base branch add that file and revert it first.
 		reverted bool
+		// skipped makes the base a second branch whose tracking ref is behind,
+		// and records the Rebase step skipped instead of running it.
+		skipped bool
 	}{
 		{name: "remote holds only the replayed commits"},
 		{name: "remote also holds a commit no run submitted", unseen: "other.txt"},
 		{name: "that commit re-applies a change the base branch reverted", unseen: "flag.txt", reverted: true},
+		{name: "the same with the Rebase step skipped", unseen: "flag.txt", reverted: true, skipped: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -598,14 +605,23 @@ func TestPushStep_PublishesAnAmendOfReplayedRemoteCommits(t *testing.T) {
 			}
 
 			gitCmd(t, dir, "checkout", "main")
+			baseBranch := "main"
+			if tc.skipped {
+				baseBranch = "release"
+				gitCmd(t, dir, "checkout", "-b", baseBranch)
+				gitCmd(t, dir, "push", "origin", baseBranch)
+			}
 			if tc.reverted {
 				commitFile(t, dir, tc.unseen, "unseen\n")
 				gitCmd(t, dir, "revert", "--no-edit", "HEAD")
 			}
-			newMain := commitFile(t, dir, "moved.txt", "moved\n")
-			gitCmd(t, dir, "push", "origin", "main")
+			newBase := commitFile(t, dir, "moved.txt", "moved\n")
+			gitCmd(t, dir, "push", "origin", baseBranch)
+			if tc.skipped {
+				gitCmd(t, dir, "update-ref", "refs/remotes/origin/"+baseBranch, main)
+			}
 			gitCmd(t, dir, "checkout", "feature")
-			gitCmd(t, dir, "reset", "--hard", newMain)
+			gitCmd(t, dir, "reset", "--hard", newBase)
 			gitCmd(t, dir, "cherry-pick", a, b)
 			submitted := commitFile(t, dir, "c.txt", "c\n")
 			if err := os.WriteFile(filepath.Join(dir, "c.txt"), []byte("amended\n"), 0o644); err != nil {
@@ -634,12 +650,23 @@ func TestPushStep_PublishesAnAmendOfReplayedRemoteCommits(t *testing.T) {
 			sctx.Repo, sctx.Run = repo, insertRun(head, submitted)
 			sctx.Repo.UpstreamURL = upstream
 
-			outcome, err := (&RebaseStep{}).Execute(sctx)
-			if err != nil {
-				t.Fatalf("rebase step: %v", err)
-			}
-			if outcome != nil && outcome.NeedsApproval {
-				t.Fatalf("unexpected approval from rebase: %s", outcome.Findings)
+			if tc.skipped {
+				sctx.Run.PRBaseBranch = &baseBranch
+				step, err := sctx.DB.InsertStepResult(sctx.Run.ID, types.StepRebase)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := sctx.DB.CompleteStepWithStatus(step.ID, types.StepStatusSkipped, 0, 0, ""); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				outcome, err := (&RebaseStep{}).Execute(sctx)
+				if err != nil {
+					t.Fatalf("rebase step: %v", err)
+				}
+				if outcome != nil && outcome.NeedsApproval {
+					t.Fatalf("unexpected approval from rebase: %s", outcome.Findings)
+				}
 			}
 			recordReviewApproval(t, sctx, head)
 
@@ -657,7 +684,11 @@ func TestPushStep_PublishesAnAmendOfReplayedRemoteCommits(t *testing.T) {
 			if got != remoteHead {
 				t.Fatalf("upstream feature = %s, want %s kept", got, remoteHead)
 			}
-			if err == nil || !strings.Contains(err.Error(), "refusing to force-push") || !strings.Contains(err.Error(), "carries 1 commit(s)") {
+			if err == nil || !strings.Contains(err.Error(), "refusing to force-push") {
+				t.Fatalf("push error = %v, want a refusal", err)
+			}
+			// With no base tip the replayed commits are counted too.
+			if !tc.skipped && !strings.Contains(err.Error(), "carries 1 commit(s)") {
 				t.Fatalf("push error = %v, want a refusal for the one unseen commit", err)
 			}
 		})

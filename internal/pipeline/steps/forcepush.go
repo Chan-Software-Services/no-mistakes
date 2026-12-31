@@ -69,7 +69,8 @@ func (e *forcePushWouldDiscardError) Error() string {
 // newHeadSHA, or is part of the history the run already knew (reachable from
 // baseSHA or from one of operatorSubmitted) and is thus a deliberate rewrite
 // rather than a clobber. Anything else is refused rather than discarded. baseTip
-// names the base branch's tip as the run last fetched it, or is "".
+// names the base branch's tip as this run's Rebase step fetched it; "" leaves
+// that tip out of the patch-id match.
 func resolveForcePushDecision(gitRun gitRunner, pushURL, ref, newHeadSHA, lastPublishedSHA, baseSHA, baseTip string, operatorSubmitted ...string) (forcePushDecision, error) {
 	current, err := lsRemoteSHA(gitRun, pushURL, ref)
 	if err != nil {
