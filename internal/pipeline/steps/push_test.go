@@ -753,7 +753,7 @@ func TestLastKnownBranchTip_PrefersCurrentDurablePublication(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if got := lastKnownBranchTip(sctx.Ctx, sctx, "feature", false); got != durable {
+	if got := lastKnownBranchTip(sctx, "feature"); got != durable {
 		t.Fatalf("lastKnownBranchTip = %q, want current durable publication %q instead of stale in-memory %q", got, durable, stale)
 	}
 }
@@ -778,10 +778,10 @@ func TestLastKnownBranchTip_BranchRefNormalization(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if got := lastKnownBranchTip(sctx.Ctx, sctx, "feature", false); got != sha1 {
+	if got := lastKnownBranchTip(sctx, "feature"); got != sha1 {
 		t.Fatalf("lastKnownBranchTip with query 'feature' = %q, want %q", got, sha1)
 	}
-	if got := lastKnownBranchTip(sctx.Ctx, sctx, "refs/heads/feature", false); got != sha1 {
+	if got := lastKnownBranchTip(sctx, "refs/heads/feature"); got != sha1 {
 		t.Fatalf("lastKnownBranchTip with query 'refs/heads/feature' = %q, want %q", got, sha1)
 	}
 
@@ -799,10 +799,10 @@ func TestLastKnownBranchTip_BranchRefNormalization(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if got := lastKnownBranchTip(sctx.Ctx, sctx, "unprefixed-branch", false); got != sha2 {
+	if got := lastKnownBranchTip(sctx, "unprefixed-branch"); got != sha2 {
 		t.Fatalf("lastKnownBranchTip with query 'unprefixed-branch' = %q, want %q", got, sha2)
 	}
-	if got := lastKnownBranchTip(sctx.Ctx, sctx, "refs/heads/unprefixed-branch", false); got != sha2 {
+	if got := lastKnownBranchTip(sctx, "refs/heads/unprefixed-branch"); got != sha2 {
 		t.Fatalf("lastKnownBranchTip with query 'refs/heads/unprefixed-branch' = %q, want %q", got, sha2)
 	}
 }

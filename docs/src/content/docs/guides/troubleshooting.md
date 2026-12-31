@@ -168,7 +168,7 @@ Fatal step errors are appended to that log, so failures such as rejected pushes 
 
 ### Push fails with `refusing to force-push`
 
-This means the live remote branch changed after the pipeline's last observed head and contains commit(s) the validated worktree did not incorporate.
+This means the live remote branch contains commit(s) the validated worktree did not incorporate, and it does not stand at a head the pipeline recorded publishing.
 `no-mistakes` refuses the push instead of overwriting that remote work.
 
 Fetch and inspect the configured push target, then merge the remote work into your branch before pushing through `no-mistakes` again.

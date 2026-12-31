@@ -196,15 +196,10 @@ func TestPushStep_RefusesToClobberAdvancedUpstreamBranch(t *testing.T) {
 }
 
 // review-1 regression: a force-push run must not clobber an out-of-band commit
-// on the PR branch. The hazard is the lease fast-path: if the rebase step
-// refreshes origin/<branch> on a force push, the push step's lastSeen anchor
-// equals the live remote head, so resolveForcePushDecision accepts
-// `current == lastSeen` WITHOUT the patch-id content check and overwrites the
-// out-of-band commit. The fix is twofold: the rebase step leaves the
-// remote-tracking ref stale on a force push (so lastSeen stays the last
-// *observed* head), and the content check excludes only history reachable from
-// the run base. This exercises rebase + push together, the way the daemon runs
-// them, so it covers the fast-path the unit tests cannot.
+// on the PR branch. With no recorded publication the push step checks the
+// remote branch's content, excluding only history reachable from the run base.
+// This exercises rebase + push together, the way the daemon runs them, so it
+// covers what the unit tests cannot.
 func TestForcePushRun_RefusesToClobberOutOfBandBranchCommit(t *testing.T) {
 	t.Parallel()
 	upstream := t.TempDir()
@@ -256,8 +251,7 @@ func TestForcePushRun_RefusesToClobberOutOfBandBranchCommit(t *testing.T) {
 	sctx.Repo.UpstreamURL = upstream
 	sctx.Run.Branch = "refs/heads/feature"
 
-	// Rebase step runs first (force push detected). It must NOT refresh the
-	// origin/feature tracking ref, so the push step still anchors to H1.
+	// Rebase step runs first (force push detected).
 	rebaseOutcome, err := (&RebaseStep{}).Execute(sctx)
 	if err != nil {
 		t.Fatalf("rebase step: %v", err)
@@ -279,5 +273,154 @@ func TestForcePushRun_RefusesToClobberOutOfBandBranchCommit(t *testing.T) {
 	}
 	if !fileAtRef(t, upstream, "refs/heads/feature", "approved.txt") {
 		t.Fatalf("approved.txt was discarded from origin on a force-push run - data loss")
+	}
+}
+
+// unrecordedPublicationRepo is a bare upstream plus a worktree whose main holds
+// one commit, pushed to the upstream. No run has recorded a publication.
+func unrecordedPublicationRepo(t *testing.T) (upstream, dir, base string) {
+	t.Helper()
+	upstream = t.TempDir()
+	gitCmd(t, upstream, "init", "--bare")
+
+	dir = t.TempDir()
+	gitCmd(t, dir, "init")
+	gitCmd(t, dir, "config", "user.name", "test")
+	gitCmd(t, dir, "config", "user.email", "test@test.com")
+	gitCmd(t, dir, "checkout", "-b", "main")
+	if err := os.WriteFile(filepath.Join(dir, "shared.txt"), []byte("base\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitCmd(t, dir, "add", "-A")
+	gitCmd(t, dir, "commit", "-m", "initial")
+	gitCmd(t, dir, "remote", "add", "origin", upstream)
+	gitCmd(t, dir, "push", "origin", "main")
+	return upstream, dir, gitCmd(t, dir, "rev-parse", "HEAD")
+}
+
+// commitFile writes and commits one file in dir and returns the new head.
+func commitFile(t *testing.T, dir, name, content string) string {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitCmd(t, dir, "add", "-A")
+	gitCmd(t, dir, "commit", "-m", "change "+name)
+	return gitCmd(t, dir, "rev-parse", "HEAD")
+}
+
+// commitUpstream commits one file on branch from a second clone and pushes it.
+func commitUpstream(t *testing.T, upstream, branch, name, content string) string {
+	t.Helper()
+	other := t.TempDir()
+	gitCmd(t, other, "clone", upstream, ".")
+	gitCmd(t, other, "config", "user.name", "other")
+	gitCmd(t, other, "config", "user.email", "other@test.com")
+	gitCmd(t, other, "checkout", "-B", branch, "origin/main")
+	head := commitFile(t, other, name, content)
+	gitCmd(t, other, "push", "origin", branch)
+	return head
+}
+
+// A run on the base branch integrates nothing, so the head its Rebase step
+// fetched there is not one its own head contains.
+func TestPushStep_ChecksBaseBranchContentWithNoRecordedPublication(t *testing.T) {
+	t.Parallel()
+	upstream, dir, base := unrecordedPublicationRepo(t)
+	submitted := commitFile(t, dir, "local.txt", "local\n")
+	remoteHead := commitUpstream(t, upstream, "main", "remote.txt", "remote\n")
+
+	sctx := newTestContextWithDBRecords(t, &mockAgent{name: "test"}, dir, base, submitted, config.Commands{})
+	sctx.Repo.UpstreamURL = upstream
+	sctx.Run.Branch = "refs/heads/main"
+
+	outcome, err := (&RebaseStep{}).Execute(sctx)
+	if err != nil {
+		t.Fatalf("rebase step: %v", err)
+	}
+	if outcome != nil && outcome.NeedsApproval {
+		t.Fatalf("unexpected approval from rebase: %s", outcome.Findings)
+	}
+	recordReviewApproval(t, sctx, gitCmd(t, dir, "rev-parse", "HEAD"))
+
+	_, err = (&PushStep{}).Execute(sctx)
+	if got := gitCmd(t, upstream, "rev-parse", "refs/heads/main"); got != remoteHead {
+		t.Fatalf("upstream main = %s, want %s kept", got, remoteHead)
+	}
+	if err == nil || !strings.Contains(err.Error(), "refusing to force-push") {
+		t.Fatalf("push error = %v, want a refusal", err)
+	}
+}
+
+// The conflict gate leaves the fetched remote head unintegrated, and Push runs
+// after it is approved or skipped.
+func TestPushStep_ChecksRemoteContentAfterConflictGateWithNoRecordedPublication(t *testing.T) {
+	t.Parallel()
+	upstream, dir, base := unrecordedPublicationRepo(t)
+	remoteHead := commitUpstream(t, upstream, "feature", "shared.txt", "remote\n")
+	gitCmd(t, dir, "checkout", "-b", "feature")
+	submitted := commitFile(t, dir, "shared.txt", "local\n")
+
+	sctx := newTestContextWithDBRecords(t, &mockAgent{name: "test"}, dir, base, submitted, config.Commands{})
+	sctx.Repo.UpstreamURL = upstream
+
+	outcome, err := (&RebaseStep{}).Execute(sctx)
+	if err != nil {
+		t.Fatalf("rebase step: %v", err)
+	}
+	if outcome == nil || !outcome.NeedsApproval {
+		t.Fatalf("rebase outcome = %+v, want the conflict gate", outcome)
+	}
+	recordReviewApproval(t, sctx, gitCmd(t, dir, "rev-parse", "HEAD"))
+
+	_, err = (&PushStep{}).Execute(sctx)
+	if got := gitCmd(t, upstream, "rev-parse", "refs/heads/feature"); got != remoteHead {
+		t.Fatalf("upstream feature = %s, want %s kept", got, remoteHead)
+	}
+	if err == nil || !strings.Contains(err.Error(), "refusing to force-push") {
+		t.Fatalf("push error = %v, want a refusal", err)
+	}
+}
+
+// An operator's own rewrite drops commits the run's base already holds, so the
+// content check lets it out with no publication recorded.
+func TestPushStep_PublishesARewriteWithNoRecordedPublication(t *testing.T) {
+	t.Parallel()
+	for _, gateAhead := range []bool{false, true} {
+		name := "remote at the previous head"
+		if gateAhead {
+			name = "remote behind the previous head"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			upstream, dir, main := unrecordedPublicationRepo(t)
+			gitCmd(t, dir, "checkout", "-b", "feature")
+			previous := commitFile(t, dir, "feature.txt", "v1\n")
+			gitCmd(t, dir, "push", "origin", "feature")
+			if gateAhead {
+				previous = commitFile(t, dir, "later.txt", "never published\n")
+			}
+			gitCmd(t, dir, "reset", "--hard", main)
+			rewritten := commitFile(t, dir, "feature.txt", "v2\n")
+
+			sctx := newTestContextWithDBRecords(t, &mockAgent{name: "test"}, dir, previous, rewritten, config.Commands{})
+			sctx.Repo.UpstreamURL = upstream
+
+			outcome, err := (&RebaseStep{}).Execute(sctx)
+			if err != nil {
+				t.Fatalf("rebase step: %v", err)
+			}
+			if outcome != nil && outcome.NeedsApproval {
+				t.Fatalf("unexpected approval from rebase: %s", outcome.Findings)
+			}
+			recordReviewApproval(t, sctx, rewritten)
+
+			if _, err := (&PushStep{}).Execute(sctx); err != nil {
+				t.Fatalf("push step refused the operator's own rewrite: %v", err)
+			}
+			if got := gitCmd(t, upstream, "rev-parse", "refs/heads/feature"); got != rewritten {
+				t.Fatalf("upstream feature = %s, want %s", got, rewritten)
+			}
+		})
 	}
 }

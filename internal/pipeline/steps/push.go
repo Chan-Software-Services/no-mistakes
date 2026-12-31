@@ -150,14 +150,12 @@ func publishRunHead(sctx *pipeline.StepContext, headBeingPushed, localRefUpdate 
 		return err
 	}
 
-	// Decide whether force-pushing would discard commits the pipeline never saw.
-	// The lease is anchored to the remote-tracking ref the Rebase step freshly
-	// fetched (the remote head this run started from) or the run's
-	// own recorded prior push generation, so a push that would clobber an
-	// out-of-band or stale-mirror commit fails loudly instead of silently dropping it.
+	// Decide whether force-pushing would discard commits this head does not carry.
+	// A remote still at a recorded publication is safe to replace; with none
+	// recorded, the remote branch's content is checked.
 	// A bare --force-with-lease offers no protection when pushing to a URL (no
-	// remote-tracking refs), so the anchor is explicit.
-	lastSeen := lastKnownBranchTip(ctx, sctx, branch, usingFork)
+	// remote-tracking refs), so the lease anchor is explicit.
+	lastSeen := lastKnownBranchTip(sctx, branch)
 	gitRun := func(args ...string) (string, error) { return stepGitRun(sctx, args...) }
 	decision, err := resolveForcePushDecision(gitRun, pushURL, ref, headBeingPushed, lastSeen, sctx.Run.BaseSHA)
 	if err != nil {
@@ -459,11 +457,12 @@ func shortObjectID(value string) string {
 	return value
 }
 
-// lastKnownBranchTip returns the commit SHA the pipeline last observed or
-// produced for this branch on the remote. It checks the current run's recorded
-// pushed head, then prior pipeline runs for the same repo and branch, and
-// finally falls back to the worktree's remote-tracking ref.
-func lastKnownBranchTip(ctx context.Context, sctx *pipeline.StepContext, branch string, fork bool) string {
+// lastKnownBranchTip returns the commit SHA the pipeline last published to this
+// branch: the current run's recorded pushed head, else that of a prior run for
+// the same repo and branch. It returns "" when no publication is recorded.
+// A remote-tracking ref never stands in for one: fetching a head does not mean
+// this run's head carries it.
+func lastKnownBranchTip(sctx *pipeline.StepContext, branch string) string {
 	// Publication updates the durable run row after the remote and mirror settle,
 	// but the executor's in-memory run only advances HeadSHA. Reload the current
 	// run first so a later publication leases against the same LastPushedSHA
@@ -493,5 +492,5 @@ func lastKnownBranchTip(ctx context.Context, sctx *pipeline.StepContext, branch 
 			}
 		}
 	}
-	return lastFetchedBranchTip(ctx, sctx.WorkDir, branch, fork)
+	return ""
 }

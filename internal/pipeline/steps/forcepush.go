@@ -57,20 +57,16 @@ func (e *forcePushWouldDiscardError) Error() string {
 // fail safe rather than degrade to a blind --force, or the push would discard
 // unseen upstream commits).
 //
-// lastSeenSHA is the remote head the pipeline last observed or produced for this branch:
-//   - push step: the run's recorded pushed head, a prior pipeline run's recorded
-//     pushed head for this branch, or the remote-tracking ref synced by the Rebase
-//     step. On a normal push that tracking ref is the remote head the run started
-//     from; on an operator's force push over prior generations, provenance
-//     records keep it anchored to what the pipeline previously pushed or observed.
-//   - CI step: the run's last-recorded head, i.e. what the pipeline last pushed.
+// lastSeenSHA is the head the pipeline last published to this branch: this run's
+// recorded pushed head, else a prior run's, else "". It is never a head the
+// pipeline has only fetched.
 //
-// When the remote still points there the push is safe (it only fast-forwards or
-// replays our own prior state). Otherwise the remote moved out of band and the
-// push is allowed only when every commit now on the remote is already
-// incorporated, by content (patch-id), into newHeadSHA, or is part of the
-// history the run already knew (reachable from baseSHA) and is thus a deliberate
-// rewrite rather than a clobber. Anything else is refused rather than discarded.
+// When the remote still points there the push is safe (it only replays our own
+// prior state). Otherwise, or when nothing is recorded, the push is allowed only
+// when every commit now on the remote is already incorporated, by content
+// (patch-id), into newHeadSHA, or is part of the history the run already knew
+// (reachable from baseSHA) and is thus a deliberate rewrite rather than a
+// clobber. Anything else is refused rather than discarded.
 func resolveForcePushDecision(gitRun gitRunner, pushURL, ref, newHeadSHA, lastSeenSHA, baseSHA string) (forcePushDecision, error) {
 	current, err := lsRemoteSHA(gitRun, pushURL, ref)
 	if err != nil {
@@ -90,8 +86,8 @@ func resolveForcePushDecision(gitRun gitRunner, pushURL, ref, newHeadSHA, lastSe
 		return forcePushDecision{remoteSHA: current, fastForward: true}, nil
 	}
 	if lastSeenSHA != "" && current == lastSeenSHA {
-		// Remote unchanged since the pipeline last observed it: the force-push
-		// only rewrites history we built on or last produced ourselves.
+		// Remote still at what the pipeline last published: the force-push only
+		// rewrites what it put there itself.
 		return forcePushDecision{remoteSHA: current}, nil
 	}
 	// The remote moved to a commit we did not produce. Allow the push only if
