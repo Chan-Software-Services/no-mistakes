@@ -188,6 +188,7 @@ func TestAPushAcrossTheExchangeIsRefused(t *testing.T) {
 			}
 			gate := filepath.Join(root, "abc.git")
 			initGateOfFormat(t, gate, refFormatFiles)
+			testgit.TurnOffRepoAutoMaintenance(t, gate)
 			if err := IsolateHooksPath(context.Background(), gate); err != nil {
 				t.Fatal(err)
 			}

@@ -332,9 +332,11 @@ func Eject(ctx context.Context, d *db.DB, p *paths.Paths, workDir string) (*db.R
 	// Remove remote from working repo (non-fatal).
 	_ = git.RemoveRemote(ctx, absRoot, RemoteName)
 
-	// Delete bare repo.
-	bareDir := p.RepoDir(repo.ID)
-	os.RemoveAll(bareDir)
+	// Delete bare repo. A conversion of its refs may hold a copy of it, so the
+	// gate is taken from its path before it is deleted.
+	if err := git.RemoveGate(p.RepoDir(repo.ID)); err != nil {
+		slog.Warn("remove the gate failed", "repo_id", repo.ID, "error", err)
+	}
 
 	// Delete worktrees for this repo. This happens before the repo record is
 	// deleted, because in a configured root the run rows are what identify

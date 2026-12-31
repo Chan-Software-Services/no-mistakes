@@ -509,6 +509,8 @@ func newFilesGate(t *testing.T) (gate, sha string) {
 	t.Helper()
 	gate = filepath.Join(t.TempDir(), "abc.git")
 	initGateOfFormat(t, gate, refFormatFiles)
+	// Git's maintenance of the gate would put a conversion off.
+	testgit.TurnOffRepoAutoMaintenance(t, gate)
 	return gate, pushMain(t, gate)
 }
 
