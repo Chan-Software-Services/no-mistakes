@@ -3,7 +3,9 @@ package gate
 import (
 	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -132,11 +134,14 @@ func InitWithFork(ctx context.Context, d *db.DB, p *paths.Paths, workDir, forkUR
 	}
 	bareDir := p.RepoDir(id)
 
+	// A failed call tears down only a gate that it creates. One that is there
+	// already, even without a record, may be in use by another process.
+	_, statErr := os.Stat(bareDir)
+	createdGate := existing == nil && errors.Is(statErr, fs.ErrNotExist)
+
 	// Provision (or repair) the on-disk gate. This is idempotent.
 	if err := provisionGate(ctx, bareDir, absRoot, upstreamURL, p.ReposDir(), existing != nil); err != nil {
-		// Only tear down a gate we created in this call; never destroy an
-		// already-initialized gate when a repair pass fails.
-		if existing == nil {
+		if createdGate {
 			if remoteURL, remoteErr := git.GetRemoteURL(ctx, absRoot, RemoteName); remoteErr == nil && remoteURL == bareDir {
 				git.RemoveRemote(ctx, absRoot, RemoteName)
 			}
@@ -165,9 +170,10 @@ func InitWithFork(ctx context.Context, d *db.DB, p *paths.Paths, workDir, forkUR
 	// Insert repo record with deterministic ID.
 	repo, err := d.InsertRepoWithIDAndFork(id, absRoot, redactedUpstreamURL, forkURL, branch)
 	if err != nil {
-		// Rollback: remove remote and bare repo.
-		git.RemoveRemote(ctx, absRoot, RemoteName)
-		os.RemoveAll(bareDir)
+		if createdGate {
+			git.RemoveRemote(ctx, absRoot, RemoteName)
+			os.RemoveAll(bareDir)
+		}
 		return nil, false, fmt.Errorf("insert repo: %w", err)
 	}
 

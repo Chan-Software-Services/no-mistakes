@@ -243,7 +243,7 @@ command_launcher: /opt/example/bin/start-command
 
 With the setting, these start through the launcher:
 
-- the repository's `test.prepare`, `commands.test`, `commands.lint` and `commands.format`, and the `command` of each of its `gates`
+- the repository's `commands.prepare`, `commands.test`, `commands.lint` and `commands.format`, and the `command` of each of its `gates`
 - every git command of a gate run in the run's worktree, the checkout that creates the worktree among them
 
 Each starts as `<launcher> <program> <arguments...>`, for example `/opt/example/bin/start-command sh -c "go test ./..."`, without the logins [listed below](#removed-variables).
