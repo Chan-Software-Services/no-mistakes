@@ -432,13 +432,9 @@ func waitForDaemonStartWithProcess(p *paths.Paths, proc *os.Process, exitCh <-ch
 			// observe that exact child and notice an early exit without waiting out
 			// the full readiness budget.
 			if managedPID == 0 {
-				if record, err := readDaemonPIDFile(p.PIDFile()); err == nil && !record.StartedAt.IsZero() {
-					if actual, err := daemonProcessStartTime(record.PID); err == nil {
-						if matches, _ := daemonPIDRecordMatchesProcess(p, record, actual); matches {
-							managedPID = record.PID
-							nextManagedProbe = time.Now().Add(250 * time.Millisecond)
-						}
-					}
+				if recorded := RecordedDaemonPID(p); recorded != 0 {
+					managedPID = recorded
+					nextManagedProbe = time.Now().Add(250 * time.Millisecond)
 				}
 			} else if !time.Now().Before(nextManagedProbe) {
 				running, err := daemonProcessRunning(managedPID)

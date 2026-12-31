@@ -8,9 +8,14 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/kunchenguid/no-mistakes/internal/db"
+	"github.com/kunchenguid/no-mistakes/internal/paths"
+	"github.com/kunchenguid/no-mistakes/internal/types"
 )
 
 // callerChildEnv gates TestSilentDaemonCallerChild, which only the child run
@@ -28,22 +33,29 @@ func TestASilentDaemonsOwnProcessIsRefused(t *testing.T) {
 	// No connection can be made within this.
 	noConnect := []string{"NM_DAEMON_CONNECT_TIMEOUT=1ns"}
 	for _, tc := range []struct {
-		name    string
-		env     []string
-		config  string
-		noDB    bool
-		age     time.Duration // of the PID record, before the shell's start
-		command string
-		want    string
+		name       string
+		env        []string
+		config     string
+		noDB       bool
+		age        time.Duration // of the PID record, before the shell's start
+		ownPS      bool          // PATH leads with a ps of the caller's own
+		agentStep  bool          // the shell is a step's agent, not the daemon
+		linkedRoot bool          // NM_HOME is a link the daemon cannot be dialed through
+		command    string
+		want       string
 	}{
 		{name: "health check unanswered", env: slowHealth, command: "stop", want: "nested_gate_context"},
 		{name: "connection timed out", env: noConnect, command: "stop", want: "nested_gate_context"},
 		{name: "configured connect timeout", config: "daemon_connect_timeout: 1ns\n", command: "stop", want: "nested_gate_context"},
 		{name: "unreadable database", env: slowHealth, noDB: true, command: "stop", want: "nested_gate_context"},
 		{name: "record of another process", env: slowHealth, age: time.Hour, command: "start", want: "did not answer"},
+		{name: "caller's PATH", env: slowHealth, ownPS: true, command: "stop", want: "nested_gate_context"},
+		{name: "caller's time zone", env: append([]string{"TZ=AAA-5"}, slowHealth...), command: "stop", want: "nested_gate_context"},
+		{name: "agent of an active step", env: slowHealth, agentStep: true, command: "stop", want: "nested_gate_context"},
+		{name: "socket that cannot be dialed", linkedRoot: true, command: "stop", want: "nested_gate_context"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			p, _ := setupRegisteredRepo(t)
+			p, runID := setupRegisteredRepo(t)
 			if tc.config != "" {
 				if err := os.WriteFile(p.ConfigFile(), []byte(tc.config), 0o644); err != nil {
 					t.Fatal(err)
@@ -60,12 +72,25 @@ func TestASilentDaemonsOwnProcessIsRefused(t *testing.T) {
 				t.Fatal(err)
 			}
 
+			root := p.Root()
+			if tc.linkedRoot {
+				// Longer than a Unix socket address holds.
+				root = filepath.Join(t.TempDir(), strings.Repeat("r", 120))
+				if err := os.Symlink(p.Root(), root); err != nil {
+					t.Fatal(err)
+				}
+			}
+			env := tc.env
+			if tc.ownPS {
+				env = append([]string{"PATH=" + standInPS(t)}, env...)
+			}
+
 			// "exit $?" keeps the shell from replacing itself with the child.
 			shell := exec.Command("sh", "-c", `read go; "$@"; exit $?`, "sh",
 				binary, "-test.run=^TestSilentDaemonCallerChild$", "-test.count=1", "-test.v", "-test.timeout=1m")
-			shell.Env = append(append(os.Environ(), callerChildEnv+"="+p.Root(),
+			shell.Env = append(append(os.Environ(), callerChildEnv+"="+root,
 				"NM_CLI_SILENT_DAEMON_CALLER_COMMAND="+tc.command,
-				"NM_CLI_SILENT_DAEMON_CALLER_WANT="+tc.want), tc.env...)
+				"NM_CLI_SILENT_DAEMON_CALLER_WANT="+tc.want), env...)
 			stdin, err := shell.StdinPipe()
 			if err != nil {
 				t.Fatal(err)
@@ -76,7 +101,12 @@ func TestASilentDaemonsOwnProcessIsRefused(t *testing.T) {
 			if err := shell.Start(); err != nil {
 				t.Fatal(err)
 			}
-			record, err := json.Marshal(map[string]any{"pid": shell.Process.Pid, "started_at": time.Now().Add(-tc.age).UTC()})
+			daemonPID := shell.Process.Pid
+			if tc.agentStep {
+				recordAgentPID(t, p, runID, shell.Process.Pid)
+				daemonPID = 1 << 30 // no process has it
+			}
+			record, err := json.Marshal(map[string]any{"pid": daemonPID, "started_at": time.Now().Add(-tc.age).UTC()})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -94,6 +124,42 @@ func TestASilentDaemonsOwnProcessIsRefused(t *testing.T) {
 				t.Fatalf("the child did not run its check:\n%s", out.String())
 			}
 		})
+	}
+}
+
+// standInPS is a PATH led by a ps of the caller's own, whose answers the guard
+// must not rest on.
+func standInPS(t *testing.T) string {
+	t.Helper()
+	ps, err := exec.LookPath("ps")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	script := fmt.Sprintf("#!/bin/sh\ncase \"$*\" in *ppid=*) exit 1 ;; esac\nexec '%s' \"$@\"\n", ps)
+	if err := os.WriteFile(filepath.Join(bin, "ps"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return bin + string(os.PathListSeparator) + os.Getenv("PATH")
+}
+
+// recordAgentPID records pid as the agent of a running step of the run.
+func recordAgentPID(t *testing.T, p *paths.Paths, runID string, pid int) {
+	t.Helper()
+	database, err := db.Open(p.DB())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer database.Close()
+	step, err := database.InsertStepResult(runID, types.StepReview)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := database.StartStep(step.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := database.SetStepAgentActivity(step.ID, "agent started", &pid); err != nil {
+		t.Fatal(err)
 	}
 }
 

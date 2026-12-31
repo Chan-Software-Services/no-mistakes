@@ -3,6 +3,7 @@ package gatecontext_test
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -158,6 +159,15 @@ func TestInspectorUsesAuthenticatedProcessAncestryAfterCWDChange(t *testing.T) {
 	}
 	if !daemonChild.Nested || !daemonChild.DaemonDescendant || daemonChild.RunID != "" {
 		t.Fatalf("daemon-descendant classification = %+v, want refusal without guessed run metadata", daemonChild)
+	}
+
+	// The command preflight tells a failed walk from an unreadable database by
+	// this error.
+	broken := errors.New("process table unavailable")
+	inspector.ParentPID = func(int) (int, error) { return 0, broken }
+	_, err = inspector.Inspect(context.Background(), gatecontext.Request{CWD: f.work, PeerPID: 9300, DaemonPID: 5000})
+	if !errors.Is(err, gatecontext.ErrAncestry) || !errors.Is(err, broken) {
+		t.Fatalf("inspect with a failed walk = %v, want ErrAncestry wrapping the cause", err)
 	}
 }
 

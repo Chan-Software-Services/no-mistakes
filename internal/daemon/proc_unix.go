@@ -11,6 +11,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/kunchenguid/no-mistakes/internal/gatecontext"
 )
 
 func setSysProcAttr(cmd *exec.Cmd) {
@@ -104,7 +106,7 @@ func processStartTime(pid int) (time.Time, error) {
 	if startedAt == "" {
 		return time.Time{}, fmt.Errorf("missing process start time")
 	}
-	parsed, err := parseProcessStartTime(startedAt, time.Local)
+	parsed, err := parseProcessStartTime(startedAt, time.UTC)
 	if err != nil {
 		return time.Time{}, err
 	}
@@ -112,10 +114,7 @@ func processStartTime(pid int) (time.Time, error) {
 }
 
 func processStartTimeCommand(pid int) *exec.Cmd {
-	cmd := exec.Command(psExecutable(), "-p", fmt.Sprintf("%d", pid), "-o", "lstart=")
-	env := upsertEnv(os.Environ(), "LC_ALL", "C")
-	cmd.Env = upsertEnv(env, "LANG", "C")
-	return cmd
+	return gatecontext.PSCommand(pid, "lstart=")
 }
 
 func psExecutable() string {

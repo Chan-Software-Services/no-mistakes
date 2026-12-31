@@ -52,7 +52,8 @@ func stopSilentDaemon(t *testing.T, h *Harness, args ...string) {
 }
 
 // A daemon that takes connections and never answers is not one that is not
-// running: `daemon start` starts nothing over it, and `daemon stop` ends it.
+// running: `daemon start` starts nothing over it, `daemon stop` ends it and
+// `daemon restart` replaces it.
 func TestSilentDaemon(t *testing.T) {
 	t.Run("daemon stop", func(t *testing.T) {
 		h := NewHarness(t, SetupOpts{Agent: "claude", Scenario: axiScenario(t)})
@@ -89,5 +90,35 @@ func TestSilentDaemon(t *testing.T) {
 		if err == nil || !strings.Contains(out, "did not answer") || !strings.Contains(out, "daemon stop") {
 			t.Fatalf("daemon start: err=%v, want it to say the daemon did not answer and name daemon stop\n%s", err, out)
 		}
+	})
+
+	t.Run("daemon restart", func(t *testing.T) {
+		h := NewHarness(t, SetupOpts{Agent: "claude", Scenario: axiScenario(t)})
+		startIdleDaemon(t, h)
+		pid := silenceDaemon(t, h)
+
+		out, err := h.RunInDirWithEnv(h.WorkDir, silentLimit, "daemon", "restart")
+		t.Logf("daemon restart: err=%v\n%s", err, out)
+		if err != nil {
+			t.Fatalf("daemon restart did not replace a silent daemon: %v\n%s", err, out)
+		}
+		if owners := daemonProcessesForRoot(t, h, "after daemon restart"); len(owners) != 1 || owners[0] == pid {
+			t.Fatalf("daemons after daemon restart = %v, want one new daemon in place of %d", owners, pid)
+		}
+	})
+
+	// A binary built from this repository stops before it resets the daemon,
+	// so this covers only that the gate guard lets the command through.
+	t.Run("update", func(t *testing.T) {
+		h := NewHarness(t, SetupOpts{Agent: "claude", Scenario: axiScenario(t)})
+		startIdleDaemon(t, h)
+		pid := silenceDaemon(t, h)
+
+		out, err := h.RunInDirWithEnv(h.WorkDir, silentLimit, "update")
+		t.Logf("update: err=%v\n%s", err, out)
+		if err != nil || !strings.Contains(out, "self-update is disabled for fork builds") {
+			t.Fatalf("update over a silent daemon: err=%v, want it to reach the fork build's notice\n%s", err, out)
+		}
+		requireDaemonLeftAlone(t, h, pid, "after update")
 	})
 }

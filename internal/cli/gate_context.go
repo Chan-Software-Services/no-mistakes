@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 
@@ -102,15 +103,16 @@ func classifyGateControlCaller(ctx context.Context, repairs bool) (gatecontext.R
 	// is no authenticated peer to query in that state; continue with canonical
 	// read-only topology so lifecycle repair commands keep working.
 	req := gatecontext.Request{CWD: cwd, MarkerPresent: marker}
-	if ipc.IsUnanswered(runningErr) {
-		// A silent daemon may still be alive, and `daemon stop`, `daemon
-		// restart` and `update` can end it, so the ancestry walk it cannot be
-		// asked for is made here from our own PID.
+	// A daemon that did not answer may still be alive, and `daemon stop`,
+	// `daemon restart` and `update` can end it, so the ancestry walk it cannot
+	// be asked for is made here from our own PID. A recorded daemon that is
+	// alive counts however the question to it failed.
+	if pid := daemon.RecordedDaemonPID(p); pid != 0 || ipc.IsUnanswered(runningErr) {
 		req.PeerPID = os.Getpid()
-		req.DaemonPID = daemon.RecordedDaemonPID(p)
+		req.DaemonPID = pid
 	}
 	result, err := inspectRegisteredGates(ctx, p, req)
-	if err != nil && repairs {
+	if err != nil && repairs && !errors.Is(err, gatecontext.ErrAncestry) {
 		// A database that cannot be read must not block the way out of a broken
 		// daemon. Every gate under this root then counts as registered, so a
 		// step's own worktree is still refused.

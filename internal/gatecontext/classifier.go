@@ -4,6 +4,7 @@ package gatecontext
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -18,6 +19,10 @@ import (
 )
 
 const ErrorCode = "nested_gate_context"
+
+// ErrAncestry marks a failure to walk the caller's process ancestry, which no
+// fallback may answer in the caller's favour.
+var ErrAncestry = errors.New("gate execution context: inspect authenticated peer ancestry")
 
 // RefusalMessage is the stable, privacy-safe error contract used at daemon
 // ingress and non-AXI command boundaries.
@@ -105,7 +110,7 @@ func (i Inspector) Inspect(ctx context.Context, req Request) (Result, error) {
 		}
 		chain, err := ancestry(req.PeerPID, parent)
 		if err != nil {
-			return result, fmt.Errorf("gate execution context: inspect authenticated peer ancestry: %w", err)
+			return result, fmt.Errorf("%w: %w", ErrAncestry, err)
 		}
 		if req.DaemonPID > 0 && req.PeerPID != req.DaemonPID && chain[req.DaemonPID] {
 			result.Nested = true
