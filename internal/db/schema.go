@@ -369,6 +369,13 @@ var migrationStatements = []string{
 	`ALTER TABLE agent_invocations ADD COLUMN workload_lines INTEGER`,
 	`ALTER TABLE agent_invocations ADD COLUMN finding_count INTEGER`,
 	`ALTER TABLE step_results ADD COLUMN approval_reason TEXT`,
+	// The directory this run's evidence was written under, recorded before the
+	// pipeline starts for the same reason worktree_dir is: test.evidence.local_root
+	// may be edited while the run exists or after it ends, and the sweep that ends
+	// what the run left standing in its scratch directory must still find it.
+	// NULL for a run whose setup failed before this was recorded and for rows
+	// written before the column existed.
+	`ALTER TABLE runs ADD COLUMN evidence_dir TEXT`,
 	// Set only on a run that a push into the gate started, so its
 	// submitted_head_sha is a head the operator pushed. Nullable and never
 	// backfilled: a run without it vouches for no commit when Push checks what

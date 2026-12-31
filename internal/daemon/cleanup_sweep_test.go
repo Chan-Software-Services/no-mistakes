@@ -56,7 +56,7 @@ func TestCleanupOrphanWorktreesSweepsEveryRemovableDirectoryInOneSnapshot(t *tes
 		sweeps = append(sweeps, wts)
 	}
 
-	cleanupOrphanWorktrees(d, p, leftoverRecordedRunWorktrees(d, p))
+	cleanupOrphanWorktrees(d, p, leftoverRecordedRunWorktrees(d, p), nil)
 
 	if len(sweeps) != 1 {
 		t.Fatalf("startup cleanup ran %d sweeps for 3 removable directories, want 1", len(sweeps))
