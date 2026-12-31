@@ -63,8 +63,9 @@ metadata:
 - With or without a launcher, `preparationSubmodules` refuses a registered submodule path that resolves outside the worktree, before any git runs there.
 - With or without a launcher, what the daemon itself writes into a run's worktree after a program of the run has had it (preparation's restore of untracked files and directories, the document post-pass) goes through an `os.Root` of the worktree, never a joined path; `restorePreparationIndex` writes only into the directory the index was read from, and renames over the name.
   Regressions: `TestPreparationRestore_WritesNothingOutsideTheWorktree`, `TestPreparationRestore_PutsTheIndexBackOnlyWhereItWasReadFrom`, `TestDocumentPostPass_WritesNothingOutsideTheWorktree`.
-- The daemon's own files and directories in a gate and in a run's evidence folder go through `internal/nofollow`: a temporary file renamed over the name, or an `os.Root` of a directory that is not a link.
-  Never `os.WriteFile`, an append or a `MkdirAll` alone on a joined path there.
+- The daemon's writes by name into a directory that already holds something, in a gate or in a run's evidence folder, go through `internal/nofollow`: a temporary file renamed over the name, or an `os.Root` of a directory that is not a link.
+  For those writes, never `os.WriteFile`, an append or a `MkdirAll` alone on a joined path.
+  The exceptions are deliberate: the files of a fresh `MkdirTemp` directory, the ref lock (`O_NOFOLLOW`), the forge config (its own temporary file and rename) and the `MkdirAll` of git's own `<gate>/worktrees`.
   Regressions: `TestEnsurePrepared_WritesItsMarkerInPlaceOfALink`, `TestWorktreeRemoveWritesItsLockInPlaceOfALink`, `TestWorktreeRemoveSweepsNothingThroughALink`, `TestWorktreeAddUndoesAFailedCreation`, `TestForgeDirRefusesALink`, `TestTryGateRefLockRefusesALink`, `TestPreparationSnapshot_RefusesALinkedParent`, `TestManagedGateHooksRefuseALinkedHooksDirectory`, `TestAppendAnswerRefusesALinkWhereItWrites`, `TestTestStep_RefusesALinkAtItsEvidenceDirectories`, `TestRunCleanupRemovesNothingThroughALinkedEvidenceDirectory`.
 - A launcher that did not start git is a `*launcher.RefusedError`, never an `*exec.ExitError`, so it is not read as git's answer.
   Its reason is the launcher's last line, so `Run.Refusal` takes redacted text.

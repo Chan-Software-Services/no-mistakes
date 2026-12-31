@@ -170,10 +170,6 @@ func TestMalformedMinorAndOrphanLinesAreNotedNotFatal(t *testing.T) {
 	}
 }
 
-// TestAppendAnswerRoundTripsAndValidates covers the one writer this package
-// owns. There is deliberately no question-writing counterpart: the reviewer
-// appends questions itself (see the package comment), so the question side's
-// contract is the READER's tolerance, covered by the Load tests.
 func TestAppendAnswerRefusesALinkWhereItWrites(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("needs symbolic links")
@@ -222,6 +218,10 @@ func TestAppendAnswerRefusesALinkWhereItWrites(t *testing.T) {
 	}
 }
 
+// TestAppendAnswerRoundTripsAndValidates covers the one writer this package
+// owns. There is deliberately no question-writing counterpart: the reviewer
+// appends questions itself (see the package comment), so the question side's
+// contract is the READER's tolerance, covered by the Load tests.
 func TestAppendAnswerRoundTripsAndValidates(t *testing.T) {
 	dir := Dir(t.TempDir())
 	// The line the reviewer's prompt actually produces: no asked_at, which

@@ -192,7 +192,7 @@ Points 1 to 3 and 5 hold wherever a gate keeps its refs as reftable, 4, 8, 9 and
 12. With `commands.prepare` set, preparation stops with an error on a registered submodule path that resolves outside the worktree, before it runs any Git there.
 13. Preparation writes untracked files and directories back only inside the worktree, and stops with an error, keeping its snapshot, at a link on the way that is absolute or leads outside it; it puts the saved Git index back only into the directory it read it from, replacing what is at the index's name.
 14. The document step's pass over changed Markdown passes over a doc that is a link, and fails the step at a doc path through a directory link that is absolute or leads outside the worktree.
-15. The daemon does not write through a link at its own files and directories in a gate or in a run's evidence folder: a link at a file's name is replaced by the file or refused, and a linked directory is refused, so what needed it fails or is left in place.
+15. The daemon's own file writes do not go through a link that is there when it looks, at its files and directories in a gate or in a run's evidence folder: a link at a file's name is replaced by the file or refused, and a linked directory is refused, so what needed it fails or is left in place. In a gate that look comes before the write and does not hold through it.
 
 ## Component overview
 

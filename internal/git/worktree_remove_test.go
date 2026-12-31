@@ -338,8 +338,6 @@ func TestWorktreeRemoveFromANonBareRepository(t *testing.T) {
 	}
 }
 
-// The daemon owns its run worktrees outright, so a lock somebody put on one
-// does not keep it: `git worktree remove --force` refuses a locked worktree.
 func TestWorktreeRemoveWritesItsLockInPlaceOfALink(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("needs Unix symlinks")
@@ -408,6 +406,8 @@ func TestWorktreeRemoveSweepsNothingThroughALink(t *testing.T) {
 	})
 }
 
+// The daemon owns its run worktrees outright, so a lock somebody put on one
+// does not keep it: `git worktree remove --force` refuses a locked worktree.
 func TestWorktreeRemoveRemovesALockedWorktree(t *testing.T) {
 	inEachRefFormat(t, func(t *testing.T, format string) {
 		f := newWorktreeRemoveFixture(t, format)
