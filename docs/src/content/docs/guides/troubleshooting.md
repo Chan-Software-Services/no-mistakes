@@ -234,6 +234,23 @@ This means a local default branch ahead of `origin/<default_branch>` is a strict
 Push the default branch to `origin` if those commits belong in the shared base, or rebuild the feature branch from `origin/<default_branch>` to remove the unrelated work before running the gate again.
 Approve the finding only when you have confirmed the local default-branch work belongs in the delivery branch.
 
+## `command_launcher ... did not start`
+
+A run fails with `command_launcher "<path>" in the machine's global config did not start "<program>": <reason>`.
+The machine's global config sets [`command_launcher`](/no-mistakes/reference/global-config/#command_launcher), and that program did not start a project command or a git command of the run's worktree.
+Nothing runs without it.
+
+Fix what `<reason>` names:
+
+- `no such file`: install the launcher at that path, or correct the path in the global config.
+- `not an executable file`: the path must be a regular file with an execute bit.
+- A reason ending in `exec format error`: a launcher script needs a `#!` first line.
+- `exit status 125: <line>`: the launcher ran and started nothing, and `<line>` is the last line it printed.
+  A project command that itself exits 125 is reported this way too, so have it exit with another status.
+
+Then start the run again with [`no-mistakes rerun`](/no-mistakes/reference/cli/#no-mistakes-rerun).
+To run without a launcher, remove the key first.
+
 ## `git push no-mistakes` doesn't start a pipeline
 
 Symptom: push succeeds but `no-mistakes` shows no active run.
