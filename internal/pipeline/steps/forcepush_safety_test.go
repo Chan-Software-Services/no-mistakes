@@ -198,7 +198,8 @@ func TestPushStep_RefusesToClobberAdvancedUpstreamBranch(t *testing.T) {
 
 // review-1 regression: a force-push run must not clobber an out-of-band commit
 // on the PR branch. With no recorded publication the push step checks the
-// remote branch's content, excluding only history reachable from the run base.
+// remote branch's content, excluding only history reachable from the run base
+// or from a head an earlier push into the gate submitted for the branch.
 // This exercises rebase + push together, the way the daemon runs them, so it
 // covers what the unit tests cannot.
 func TestForcePushRun_RefusesToClobberOutOfBandBranchCommit(t *testing.T) {

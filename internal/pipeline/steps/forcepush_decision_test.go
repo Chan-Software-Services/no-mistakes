@@ -265,10 +265,9 @@ func TestResolveForcePushDecision_RefusesOutOfBandEvenWithBase(t *testing.T) {
 	}
 }
 
-// Issue #837: When an earlier generation of the pipeline pushed generation N
-// (e.g. featureSHA), and a mid-run base advance triggers a conflict rebase that
-// drops or folds duplicate fix hunks, pushing the rewritten head must be allowed
-// because the remote still points at the run's own prior pushed generation (lastPublished).
+// Issue #837: When the remote still points at the head the pipeline last
+// published (lastPublished, e.g. featureSHA), resolveForcePushDecision allows a
+// rewritten head without the content check.
 func TestResolveForcePushDecision_AllowsPushWhenRemoteEqualsPriorPipelinePushedGeneration(t *testing.T) {
 	t.Parallel()
 	dir, gitRun, remote, featureSHA := newForcePushFixture(t)

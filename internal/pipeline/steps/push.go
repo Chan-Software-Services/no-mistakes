@@ -279,10 +279,9 @@ func runOwnedSubmittedHead(sctx *pipeline.StepContext) string {
 // (assertPushHeadKeepsRunHistory) reads it.
 // UpdateRunPublication writes the value only
 // after a verified push and mirror settlement, so it is never an external or
-// newer head, and the upstream push is leased on the same SHA
-// (lastPublishedHead). The in-memory run is not the source: publication
-// advances only its HeadSHA, so within one executor pass its LastPushedSHA
-// still predates the first push.
+// newer head. The in-memory run is not the source: publication advances only
+// its HeadSHA, so within one executor pass its LastPushedSHA still predates the
+// first push.
 func runOwnedPublishedHead(sctx *pipeline.StepContext) (string, error) {
 	run, err := sctx.DB.GetRun(sctx.Run.ID)
 	if err != nil {
