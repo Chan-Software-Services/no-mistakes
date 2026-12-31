@@ -59,7 +59,8 @@ It can fail the run only if cleanup fails after the disambiguation agent leaves 
 ## Rebase
 
 Fetches the latest authoritative remote state, fetches the configured pushed-branch target, and integrates your branch with those refs by merging them in.
-Despite the step's name it never rebases: every commit already on your branch keeps its SHA, so publication is a fast-forward and an open PR's history is never rewritten.
+Despite the step's name it never rebases: every commit already on your branch keeps its SHA, so a remote branch head that your branch contained before this step is still contained after it.
+Publishing over such a head is a fast-forward that rewrites none of an open PR's history; [Push](#push) covers every other case.
 
 The integration branch used below is the [PR base branch](/no-mistakes/reference/repo-config/#prbase_branch): the repository's forge default branch, or the trusted [`pr.base_branch`](/no-mistakes/reference/repo-config/#prbase_branch) when configured.
 
@@ -151,7 +152,7 @@ Follow-up review passes use the history to avoid re-reporting user-ignored findi
 
 ### Pipeline HEAD continuity
 
-At entry to every repository gate and every core step from Test through CI, no-mistakes compares the live worktree `HEAD` with the pipeline-recorded head. An equal head or a pipeline-descendant commit continues. A backward reset, divergent sibling, or unverifiable relationship fails the run before that step performs work, including for steps that would not create a commit.
+At entry to every repository gate and every core step from Test through CI, no-mistakes compares the live worktree `HEAD` with the pipeline-recorded head. An equal head or a pipeline-descendant commit continues. A backward reset, divergent sibling, or unverifiable relationship stops that step before it does any of its own work, including for steps that would not create a commit. The one thing that runs first is the CI step undoing a merge or rebase that an interrupted attempt left in the worktree. A failed check fails the run, except when the CI step is retrying a repair that a protected-path refusal held back, where the run parks for approval.
 
 ## Test
 
@@ -266,7 +267,7 @@ Pushes the validated branch to the configured push target.
 - Before pushing a non-base branch, refreshes an existing PR attestation using the [pre-push attestation protocol](#pipeline-step-attestation), which owns provider coverage, snapshot selection, and failure behavior.
 - For existing branches, refuses to force-push when the live remote carries commits the pipeline has not incorporated by patch-id
 - Fails closed when the remote safety check cannot verify whether the push would discard existing remote work
-- Uses `--force-with-lease=<ref>:<sha>` with an explicit SHA anchor for an allowed existing-branch rewrite, which can only be an operator's own rewritten submission
+- Uses `--force-with-lease=<ref>:<sha>`, anchored to the remote head it just read, for an allowed update of an existing branch whose remote head is not an ancestor of the head being pushed
 - Pushes the exact verified commit SHA instead of mutable worktree `HEAD`
 - Treats the branch as already pushed when the remote already points at that verified commit
 - Uses regular push for new branches, and for an append-only update to an existing branch - one whose remote head is already an ancestor of the head being pushed, so nothing can be discarded and the remote itself, rather than a lease anchor, enforces the no-rewrite property an open PR's head depends on
