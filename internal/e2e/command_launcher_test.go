@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/kunchenguid/no-mistakes/internal/agent"
-	"github.com/kunchenguid/no-mistakes/internal/daemon"
 	"github.com/kunchenguid/no-mistakes/internal/paths"
 	"github.com/kunchenguid/no-mistakes/internal/testgit"
 	"github.com/kunchenguid/no-mistakes/internal/types"
@@ -47,7 +46,7 @@ func TestCommandLauncherJourney(t *testing.T) {
 	second := writeScript(t, filepath.Join(t.TempDir(), "second-launcher.sh"),
 		"touch "+shellQuote(secondStarted)+"\nexec \"$@\"\n")
 	commands := newMarkerCommands(t)
-	pushMainRepoConfig(t, h, commands.repoConfig("touch")+fmt.Sprintf("command_launcher: %q\n", second))
+	pushMainRepoConfig(t, h, commands.repoConfig("")+fmt.Sprintf("command_launcher: %q\n", second))
 
 	if out, err := h.Run("init"); err != nil {
 		t.Fatalf("init: %v\n%s", err, out)
@@ -70,6 +69,9 @@ func TestCommandLauncherJourney(t *testing.T) {
 	launched := launcher.starts.read(t)
 	for _, name := range markerCommandNames {
 		commands.assertLaunched(t, launched, name)
+		if _, err := os.Stat(commands.marker(name)); err != nil {
+			t.Errorf("the %s command left no marker: %v", name, err)
+		}
 	}
 
 	recorded := gits.read(t)
@@ -111,7 +113,7 @@ func TestCommandLauncherMissingJourney(t *testing.T) {
 	missing := filepath.Join(t.TempDir(), "no-such-launcher")
 	h := NewHarness(t, SetupOpts{Agent: "claude", GlobalConfigExtra: fmt.Sprintf("command_launcher: %q\n", missing)})
 	commands := newMarkerCommands(t)
-	pushMainRepoConfig(t, h, commands.repoConfig("touch"))
+	pushMainRepoConfig(t, h, commands.repoConfig(""))
 
 	if out, err := h.Run("init"); err != nil {
 		t.Fatalf("init: %v\n%s", err, out)
@@ -144,7 +146,7 @@ func TestCommandLauncherSurvivesARestart(t *testing.T) {
 	gits := newRecordingGit(t, h)
 	commands := newMarkerCommands(t)
 	// The gate fails, so the run parks there.
-	pushMainRepoConfig(t, h, commands.repoConfig("false &&"))
+	pushMainRepoConfig(t, h, commands.repoConfig("false && "))
 
 	if out, err := h.Run("init"); err != nil {
 		t.Fatalf("init: %v\n%s", err, out)
@@ -164,10 +166,7 @@ func TestCommandLauncherSurvivesARestart(t *testing.T) {
 	gits.clear(t)
 
 	// A graceful stop cancels an active run, so the daemon is killed.
-	pid, err := daemon.ReadPID(paths.WithRoot(h.NMHome))
-	if err != nil || pid <= 0 {
-		t.Fatalf("read daemon pid: %v (pid=%d)", err, pid)
-	}
+	pid := daemonPIDForRoot(t, h)
 	process, err := os.FindProcess(pid)
 	if err != nil {
 		t.Fatalf("find daemon %d: %v", pid, err)
@@ -177,6 +176,9 @@ func TestCommandLauncherSurvivesARestart(t *testing.T) {
 	}
 	if out, err := h.Run("daemon", "start"); err != nil {
 		t.Fatalf("daemon start after the kill: %v\n%s", err, out)
+	}
+	if got := daemonPIDForRoot(t, h); got == pid {
+		t.Fatalf("daemon pid is still %d after the restart", pid)
 	}
 
 	var respondErr error
@@ -350,13 +352,9 @@ func (c markerCommands) command(name string) string {
 	return "touch " + shellQuote(c.marker(name))
 }
 
-// repoConfig is the trusted repository config; gatePrefix starts the gate's
-// command line.
+// repoConfig is the trusted repository config. gatePrefix goes before the
+// gate's command.
 func (c markerCommands) repoConfig(gatePrefix string) string {
-	gate := c.command("gate")
-	if gatePrefix != "touch" {
-		gate = gatePrefix + " " + gate
-	}
 	return fmt.Sprintf(`commands:
   prepare: %q
   test: %q
@@ -366,7 +364,7 @@ gates:
   - name: marker
     after: test
     command: %q
-`, c.command("prepare"), c.command("test"), c.command("lint"), c.command("format"), gate)
+`, c.command("prepare"), c.command("test"), c.command("lint"), c.command("format"), gatePrefix+c.command("gate"))
 }
 
 // launched reports whether a start holds the command name.
@@ -426,11 +424,19 @@ func within(path, root string) bool {
 // in the run's worktree: it was launched, and it did not talk to a remote.
 func assertWorktreeGitLaunched(t *testing.T, h *Harness, runID string, recorded []programStart) {
 	t.Helper()
-	worktree := paths.WithRoot(canonicalForCompare(t, h.NMHome)).WorktreeDir(h.repoID(), runID)
+	// A process's own directory is resolved, while a -C or --work-tree may
+	// name the worktree through a link in the home it was given.
+	var worktrees []string
+	for _, home := range []string{h.NMHome, canonicalForCompare(t, h.NMHome)} {
+		worktrees = append(worktrees, paths.WithRoot(home).WorktreeDir(h.repoID(), runID))
+	}
+	inWorktree := func(path string) bool {
+		return slices.ContainsFunc(worktrees, func(worktree string) bool { return within(path, worktree) })
+	}
 	var seen int
 	for _, start := range recorded {
 		call := parseGitStart(start)
-		if !within(call.dir, worktree) && !within(call.workTree, worktree) {
+		if !inWorktree(call.dir) && !inWorktree(call.workTree) {
 			continue
 		}
 		// The agent's own git is not the daemon's.
@@ -446,6 +452,6 @@ func assertWorktreeGitLaunched(t *testing.T, h *Harness, runID string, recorded 
 		}
 	}
 	if seen == 0 {
-		t.Errorf("no git was recorded in the run's worktree %s", worktree)
+		t.Errorf("no git was recorded in the run's worktree %s", worktrees[0])
 	}
 }
