@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"net/url"
 	"os"
@@ -445,7 +446,11 @@ func (s *Service) shareGateRefs(ctx context.Context) (unlock func(), refusal Sta
 	}
 	unlock, err := git.ShareGateRefs(ctx, s.GateDir)
 	if err != nil {
-		return nil, State{State: StateAmbiguousContext, Safety: "blocked_gate_refs_in_use", Error: err.Error()}, true
+		safety := "blocked_gate_refs_lock_failed"
+		if errors.Is(err, git.ErrGateRefsInUse) {
+			safety = "blocked_gate_refs_in_use"
+		}
+		return nil, State{State: StateAmbiguousContext, Safety: safety, Error: err.Error()}, true
 	}
 	return unlock, State{}, false
 }

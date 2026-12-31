@@ -1126,6 +1126,9 @@ func TestGateRefFormatPhaseIsBounded(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		cancel()
 
+		if count, err := GateFileCount(ctx, gate); !errors.Is(err, context.Canceled) || count != 0 {
+			t.Errorf("count of a gate with no time left = %d, %v, want none counted", count, err)
+		}
 		want := []outcome{
 			{"abc.git", RefsDeferred, "no time left at this start"},
 			{"def.git", RefsDeferred, "no time left at this start"},
@@ -1182,6 +1185,24 @@ func TestGateRefFormatPhaseIsBounded(t *testing.T) {
 		}
 		if _, err := os.Stat(started); err != nil {
 			t.Errorf("git never converted the copy: %v", err)
+		}
+		assertLeftOnFiles(t, gate, refs)
+	})
+
+	t.Run("a limit that passes before the exchange leaves the gate", func(t *testing.T) {
+		gate, _ := newFilesGate(t)
+		refs := gateRefList(t, gate)
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		atStage(t, func(stage conversionStage) error {
+			if stage == beforeExchange {
+				cancel()
+			}
+			return nil
+		})
+
+		if got := convert(t, ctx, gate); !slices.Equal(got, deferred) {
+			t.Errorf("outcomes = %v, want %v", got, deferred)
 		}
 		assertLeftOnFiles(t, gate, refs)
 	})

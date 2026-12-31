@@ -290,7 +290,8 @@ no-mistakes daemon restart
 
 Its start restores the setting, and drops the refs that the older version wrote in between.
 None of those is a branch, since the older version cannot write one there.
-Running `no-mistakes init` with the newer version in that repository repairs the gate too.
+The restart is refused while runs are active.
+Running `no-mistakes init` with the newer version in that repository repairs that gate too, without a restart.
 
 ## git cannot read the gate: unknown repository extension refstorage
 

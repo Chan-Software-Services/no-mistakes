@@ -103,7 +103,9 @@ const (
 	gateRefLockRetry = 50 * time.Millisecond
 )
 
-var errGateRefsInUse = errors.New("the gate's refs are in use by another no-mistakes process; try again")
+// ErrGateRefsInUse is ShareGateRefs giving up on a lock that another process
+// holds, as against failing to take it at all.
+var ErrGateRefsInUse = errors.New("the gate's refs are in use by another no-mistakes process; try again")
 
 // LockGateRefs takes the gate's ref lock alone, for a conversion. It does not
 // wait: ok is false when another process holds the lock.
@@ -123,7 +125,7 @@ func ShareGateRefs(ctx context.Context, bareDir string) (unlock func(), err erro
 		}
 		select {
 		case <-ctx.Done():
-			return nil, errGateRefsInUse
+			return nil, ErrGateRefsInUse
 		case <-time.After(gateRefLockRetry):
 		}
 	}
@@ -263,7 +265,7 @@ func convertRefs(ctx context.Context, bareDir string) (RefConversion, string, er
 	}
 	// Beside the gate, at its depth, so that a relative path in
 	// objects/info/alternates holds in the copy too.
-	copyDir, err := os.MkdirTemp(filepath.Dir(bareDir), filepath.Base(bareDir)+conversionDirMark+"*")
+	copyDir, err := makeConversionDir(bareDir)
 	if err != nil {
 		return 0, "", fmt.Errorf("make the directory of the copy: %w", err)
 	}
@@ -319,6 +321,10 @@ func convertRefs(ctx context.Context, bareDir string) (RefConversion, string, er
 
 	if err := atConversionStage(beforeExchange); err != nil {
 		return 0, "", err
+	}
+	// The limit can pass after the last thing that looks at it.
+	if ctx.Err() != nil {
+		return RefsDeferred, deferredNoTimeLeft, nil
 	}
 	if err := exchangeDirs(bareDir, copyDir); err != nil {
 		return 0, "", fmt.Errorf("exchange the gate with the converted copy: %w", err)
@@ -594,6 +600,12 @@ const conversionDirMark = ".reftable-"
 
 var conversionDirName = regexp.MustCompile(`\.git` + regexp.QuoteMeta(conversionDirMark) + `[0-9]+$`)
 
+// makeConversionDir makes a directory beside the gate under a name that
+// IsRefConversionDir knows.
+func makeConversionDir(bareDir string) (string, error) {
+	return os.MkdirTemp(filepath.Dir(bareDir), filepath.Base(bareDir)+conversionDirMark+"*")
+}
+
 // IsRefConversionDir reports whether name, of an entry in the directory of the
 // gates, is one that a conversion left: no gate, only something to delete.
 func IsRefConversionDir(name string) bool {
@@ -640,7 +652,7 @@ var renameGate = os.Rename
 // gate from its path in one step, so that the conversion finds no gate to
 // exchange, and deletes it under a name that a sweep knows too.
 func RemoveGate(bareDir string) error {
-	aside, err := os.MkdirTemp(filepath.Dir(bareDir), filepath.Base(bareDir)+conversionDirMark+"*")
+	aside, err := makeConversionDir(bareDir)
 	if err == nil {
 		// Rename refuses a directory that exists, so only the name is kept.
 		err = os.Remove(aside)

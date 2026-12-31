@@ -2,6 +2,8 @@ package branchsync
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
@@ -81,5 +83,21 @@ func TestGateRefWritersWaitForTheConversion(t *testing.T) {
 		case <-time.After(30 * time.Second):
 			t.Fatalf("%s did not end after the release", writer.name)
 		}
+	}
+
+	// A lock that cannot be taken at all is not reported as another process
+	// holding it.
+	broken := newRecoverFixture(t, types.RunCancelled)
+	lock := filepath.Join(broken.gate, "no-mistakes-refs.lock")
+	if err := os.RemoveAll(lock); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(lock, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	refused := broken.service.Recover(context.Background(), false)
+	if refused.Recovered || refused.Changed || refused.Safety != "blocked_gate_refs_lock_failed" ||
+		!strings.Contains(refused.Error, "is a directory") {
+		t.Errorf("recover over a lock that cannot be opened = %+v", refused)
 	}
 }
