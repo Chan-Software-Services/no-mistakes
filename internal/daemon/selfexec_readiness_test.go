@@ -173,7 +173,10 @@ func TestStartDetachedDaemonTimeoutKillsAndReapsChild(t *testing.T) {
 	}
 	t.Setenv("NM_TEST_START_DAEMON", "1")
 	t.Setenv("NM_DAEMON_HELPER_PROCESS", "block")
-	t.Setenv("NM_TEST_DAEMON_START_TIMEOUT", "40ms")
+	// The start timeout also limits how long the killed child has to exit, up to
+	// 5s. Shorter than that, a loaded machine can see the start return while the
+	// child is still exiting.
+	t.Setenv("NM_TEST_DAEMON_START_TIMEOUT", "5s")
 	t.Setenv("NM_TEST_DAEMON_START_POLL_INTERVAL", "5ms")
 
 	oldHealth := daemonHealthCheck
@@ -196,6 +199,9 @@ func TestStartDetachedDaemonTimeoutKillsAndReapsChild(t *testing.T) {
 	err := startDetachedDaemon(p)
 	if err == nil || !strings.Contains(err.Error(), "launched but did not become ready") {
 		t.Fatalf("startDetachedDaemon error = %v, want readiness timeout", err)
+	}
+	if strings.Contains(err.Error(), "cleanup daemon child") {
+		t.Fatalf("startDetachedDaemon error = %v, want the child killed and reaped", err)
 	}
 	assertTestDaemonNotRunning(t, startedPID, childStartedAt)
 }
