@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -1094,4 +1095,135 @@ func TestSweepRefConversionsDeletesNothingItCannotSync(t *testing.T) {
 	if _, err := os.Stat(leftover); err != nil {
 		t.Errorf("the sweep deleted what it could not sync: %v", err)
 	}
+}
+
+func TestGateRefFormatPhaseIsBounded(t *testing.T) {
+	skipWithoutConversion(t)
+
+	type outcome struct {
+		gate   string
+		result RefConversion
+		reason string
+	}
+	convert := func(t *testing.T, ctx context.Context, gates ...string) []outcome {
+		t.Helper()
+		var outcomes []outcome
+		ConvertGatesToReftable(ctx, gates, func(gate string, result RefConversion, reason string, err error) {
+			if err != nil {
+				t.Errorf("convert %s: %v", gate, err)
+			}
+			outcomes = append(outcomes, outcome{filepath.Base(gate), result, reason})
+		})
+		return outcomes
+	}
+	deferred := []outcome{{"abc.git", RefsDeferred, "no time left at this start"}}
+
+	t.Run("no time left to begin with", func(t *testing.T) {
+		gate, sha := newFilesGate(t)
+		other := filepath.Join(filepath.Dir(gate), "def.git")
+		initGateOfFormat(t, other, refFormatFiles)
+		refs := gateRefList(t, gate)
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+
+		want := []outcome{
+			{"abc.git", RefsDeferred, "no time left at this start"},
+			{"def.git", RefsDeferred, "no time left at this start"},
+		}
+		if got := convert(t, ctx, gate, other); !slices.Equal(got, want) {
+			t.Errorf("outcomes = %v, want %v (refs at %s)", got, want, sha)
+		}
+		assertLeftOnFiles(t, gate, refs)
+		if got := refFormat(t, other); got != refFormatFiles {
+			t.Errorf("ref format of the second gate = %q, want %s", got, refFormatFiles)
+		}
+	})
+
+	t.Run("the gate with the fewest files goes first", func(t *testing.T) {
+		repos := t.TempDir()
+		large, small := filepath.Join(repos, "a.git"), filepath.Join(repos, "b.git")
+		for _, gate := range []string{large, small} {
+			initGateOfFormat(t, gate, refFormatFiles)
+			testgit.TurnOffRepoAutoMaintenance(t, gate)
+			pushMain(t, gate)
+		}
+		for i := range 100 {
+			path := filepath.Join(large, "info", fmt.Sprintf("extra-%d", i))
+			if err := os.WriteFile(path, nil, 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		want := []outcome{{"b.git", RefsConverted, ""}, {"a.git", RefsConverted, ""}}
+		if got := convert(t, context.Background(), large, small); !slices.Equal(got, want) {
+			t.Errorf("outcomes = %v, want %v", got, want)
+		}
+	})
+
+	t.Run("a git that hangs is killed", func(t *testing.T) {
+		gate, _ := newFilesGate(t)
+		refs := gateRefList(t, gate)
+		started := filepath.Join(t.TempDir(), "started")
+		standInGit(t, fmt.Sprintf(`case "$*" in *"refs migrate"*) : > '%s'; exec sleep 600 ;; esac`, started))
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		// The limit ends once git hangs, however long it took to get there.
+		go func() {
+			for ctx.Err() == nil {
+				if _, err := os.Stat(started); err == nil {
+					cancel()
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+		}()
+
+		if got := convert(t, ctx, gate); !slices.Equal(got, deferred) {
+			t.Errorf("outcomes = %v, want %v", got, deferred)
+		}
+		if _, err := os.Stat(started); err != nil {
+			t.Errorf("git never converted the copy: %v", err)
+		}
+		assertLeftOnFiles(t, gate, refs)
+	})
+
+	t.Run("a sync that hangs is left behind", func(t *testing.T) {
+		gate, _ := newFilesGate(t)
+		refs := gateRefList(t, gate)
+		started, release, ended := make(chan struct{}), make(chan struct{}), make(chan struct{})
+		sync := syncTree
+		syncTree = func(context.Context, string) error {
+			defer close(ended)
+			close(started)
+			<-release
+			return nil
+		}
+		t.Cleanup(func() { syncTree = sync })
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		go func() {
+			select {
+			case <-started:
+				cancel()
+			case <-ctx.Done():
+			}
+		}()
+
+		if got := convert(t, ctx, gate); !slices.Equal(got, deferred) {
+			t.Errorf("outcomes = %v, want %v", got, deferred)
+		}
+		assertLeftOnFiles(t, gate, refs)
+		lockGateRefs(t, gate)()
+
+		close(release)
+		<-ended
+		if len(conversionDirs(t, gate)) == 0 {
+			t.Fatal("the copy is gone before the sweep")
+		}
+		if err := SweepRefConversions(filepath.Dir(gate)); err != nil {
+			t.Fatal(err)
+		}
+		if left := conversionDirs(t, gate); len(left) != 0 {
+			t.Errorf("the sweep left %v", left)
+		}
+	})
 }

@@ -1,6 +1,7 @@
 package git
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -326,6 +327,45 @@ func convertRefs(ctx context.Context, bareDir string) (RefConversion, string, er
 		return 0, "", err
 	}
 	return RefsConverted, "", nil
+}
+
+// ConvertGatesToReftable converts the files gates among bareDirs, the ones with
+// the fewest files first, so that a gate too large to convert in time does not
+// keep the others from their turn. It tells report the outcome of every gate.
+// The gates that are left when ctx ends are RefsDeferred.
+func ConvertGatesToReftable(ctx context.Context, bareDirs []string, report func(bareDir string, result RefConversion, reason string, err error)) {
+	type gate struct {
+		dir   string
+		files int
+	}
+	var due []gate
+	for _, dir := range bareDirs {
+		reftables, err := HasReftables(dir)
+		switch {
+		case err != nil:
+			report(dir, 0, "", err)
+		case reftables:
+			report(dir, RefsCurrent, "", nil)
+		default:
+			files, err := GateFileCount(ctx, dir)
+			if err != nil && ctx.Err() == nil {
+				report(dir, 0, "", fmt.Errorf("count the gate's files: %w", err))
+				continue
+			}
+			due = append(due, gate{dir, files})
+		}
+	}
+	slices.SortFunc(due, func(a, b gate) int {
+		return cmp.Or(cmp.Compare(a.files, b.files), strings.Compare(a.dir, b.dir))
+	})
+	for _, g := range due {
+		if ctx.Err() != nil {
+			report(g.dir, RefsDeferred, deferredNoTimeLeft, nil)
+			continue
+		}
+		result, reason, err := ConvertRefsToReftable(ctx, g.dir)
+		report(g.dir, result, reason, err)
+	}
 }
 
 // conversionNotDue says why the gate is not to be converted now, with a zero

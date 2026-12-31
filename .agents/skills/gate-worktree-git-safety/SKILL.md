@@ -58,8 +58,17 @@ metadata:
   `GIT_REFERENCE_BACKEND` comes before the option, so that `git init` runs without it.
 - `RepairRefFormat` restores such a gate, as an older no-mistakes leaves it; a sound gate costs it no git process.
 - `<gate>/no-mistakes-refs.lock` keeps those who write a gate's refs without the daemon (`ShareGateRefs`) apart from a rewrite of the gate (`LockGateRefs`).
+  The holders are `InitBare`, the mutating methods of `internal/branchsync`, and the stale-branch reconciliation and restore of `internal/gate`; a new writer of a gate's refs outside the daemon holds it too.
   What a caller must write to a gate under the same lock as its `init` goes into the `configure` function of `InitBareWith`.
+  Two descriptors of one process conflict, so a holder of `LockGateRefs` must not call `ShareGateRefs` or `InitBare` on that gate.
+- `ConvertRefsToReftable` converts an existing files gate: it converts a copy and exchanges it with the gate (`exchangeDirs`, with `syncTree`, in a file for each system), and never runs `git refs migrate` in the gate itself, which a kill can leave unreadable.
+  The copy hard-links the lock file, so a holder keeps the same lock across the exchange.
+  The daemon's startup phase `gate_ref_format` (`convertGateRefFormats`) runs it through `ConvertGatesToReftable` under one time limit, over the gates `migrateGateConfigs` accepted.
+  That function calls `RepairRefFormat` on every candidate first and passes over conversion directories (`IsRefConversionDir`).
+- The conversion deletes nothing; `SweepRefConversions` does, after it has synced the repos directory, so a power cut cannot undo an exchange whose old gate is already gone.
+- A gate is deleted only through `git.RemoveGate`, which renames it aside first: `os.RemoveAll` of the gate's path can leave a whole gate behind when an exchange happens inside it.
 - Regressions: `TestInitBareKeepsTheRefFormat`, `TestInitBareLeavesOutTheReferenceBackend`, `TestInitBareOnAnOlderGit`, `TestInitBareWaitsForTheRefLock`, `TestGateRefLocks`, `TestRepairRefFormat`, `TestReftableSupported`.
+  For the conversion: `TestConvertRefsKeepsTheWholeGate`, `TestConvertRefsDefersAGateWithAWorktree`, `TestConvertRefsDefersAGateInUse`, `TestConvertRefsDefersWithoutAnExchange`, `TestConvertRefsLeavesAConvertedGateAlone`, `TestConvertRefsStoppedAtEachStep`, `TestConvertRefsLeavesTheGateAfterAFailure`, `TestConvertRefsSurvivesAKill`, `TestAPushAcrossTheExchangeIsRefused`, `TestTheRefLockHoldsAcrossTheExchange`, `TestGateRefFormatPhaseIsBounded`, `TestSweepRefConversionsDeletesNothingItCannotSync`, `TestRemoveGateAtEachStepOfAConversion`, `TestEjectDuringAConversion`, `TestGateRefWritersWaitForTheConversion`, and the `TestStartup*` and `TestConvertRefsOnAnOlderGit` tests of `internal/daemon/startup_gate_migration_test.go`.
 
 **Git on Bare Gate Repos (`safe.bareRepository`)**
 

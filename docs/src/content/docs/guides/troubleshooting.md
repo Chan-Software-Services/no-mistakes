@@ -275,6 +275,31 @@ Both receive hooks talk to the daemon over `~/.no-mistakes/socket`. If the daemo
 If the gate is older, re-running `no-mistakes init` or restarting the daemon also reapplies hook-path isolation when Git supports `config --worktree`.
 That protects the gate hook if a tool such as Husky wrote `core.hookspath` into shared git config from inside a linked worktree. [Crash recovery](/no-mistakes/concepts/daemon/#crash-recovery) owns the gate validation and migration rules used during restart.
 
+## A gate has no branches after running an older no-mistakes
+
+Symptom: a gate that had branches shows none, after an older no-mistakes version ran `init` on it.
+
+The gate keeps its refs in Git's reftable format, and the older version's `init` removes the setting that says so.
+The refs are still there, but Git no longer reads them.
+
+Restart the daemon with the newer version:
+
+```sh
+no-mistakes daemon restart
+```
+
+Its start restores the setting, and drops the refs that the older version wrote in between.
+None of those is a branch, since the older version cannot write one there.
+Running `no-mistakes init` with the newer version in that repository repairs the gate too.
+
+## git cannot read the gate: unknown repository extension refstorage
+
+Symptom: Git stops on a gate with an error about the repository extension `refstorage`.
+
+The Git in use is older than 2.45 and cannot read a gate that keeps its refs in the reftable format.
+No-mistakes checks only the Git it runs itself, so this can also be the Git that serves your own push or fetch by the gate's path, or one that a project command brings.
+Use Git 2.45 or newer there.
+
 ## PR step is skipped
 
 Symptom: pipeline completes but the PR step shows `skipped`.

@@ -398,7 +398,8 @@ func writeDaemonPIDFile(path string, record daemonPIDFile) error {
 // (opencode, rovodev), and removing orphaned worktree directories. It also
 // best-effort migrates gate bare repos in place so older installs pick up
 // the per-worktree hookspath isolation introduced for issue #122 when Git
-// supports config --worktree.
+// supports config --worktree, and converts the gates that still keep their refs
+// as files to reftable.
 func recoverOnStartup(d *db.DB, p *paths.Paths, mgr *RunManager, layout *worktrees.Layout) {
 	orphanStarted := time.Now()
 	reapOrphanedServers(p)
@@ -472,6 +473,10 @@ func recoverOnStartup(d *db.DB, p *paths.Paths, mgr *RunManager, layout *worktre
 	worktreeStarted := time.Now()
 	cleanupOrphanWorktrees(d, p, leftover, scratch)
 	logStartupPhase("worktree_cleanup", worktreeStarted)
+
+	// After the cleanup, so that only the gates with a run's worktree that is
+	// still wanted are put off.
+	convertGateRefFormats(p, mgr, gateStats.Dirs)
 
 	// Evidence is reaped after stale-run recovery for the same reason worktrees
 	// are: every run's status is settled by now, so the active-run guard can
@@ -1020,12 +1025,56 @@ func protectedPathCleanupReason(d *db.DB, run *db.Run) string {
 	return ""
 }
 
+// gateRefFormatLimit is how long a daemon start may spend, over all gates, on
+// converting them to reftable.
+const gateRefFormatLimit = 10 * time.Second
+
+// convertGateRefFormats converts the gates that keep their refs as files to
+// reftable, within gateRefFormatLimit. A gate that is put off or fails stays as
+// it was and is tried again at the next start. What conversions leave beside the
+// gates is removed in the background.
+func convertGateRefFormats(p *paths.Paths, mgr *RunManager, gates []string) {
+	started := time.Now()
+	var converted, current, deferred, failed int
+	if git.ReftableSupported(context.Background()) {
+		ctx, cancel := context.WithTimeout(context.Background(), gateRefFormatLimit)
+		defer cancel()
+		git.ConvertGatesToReftable(ctx, gates, func(bareDir string, result git.RefConversion, reason string, err error) {
+			switch {
+			case err != nil:
+				failed++
+				slog.Warn("convert gate refs to reftable failed", "bare", bareDir, "error", err)
+			case result == git.RefsConverted:
+				converted++
+			case result == git.RefsCurrent:
+				current++
+			default:
+				deferred++
+				slog.Info("gate keeps the files ref format for now", "bare", bareDir, "reason", reason)
+			}
+		})
+	} else {
+		slog.Info("gates keep the files ref format: reftable needs git 2.48 or newer, and is not used on Windows")
+	}
+	logStartupPhase("gate_ref_format", started, "converted", converted, "current", current, "deferred", deferred, "failed", failed)
+
+	mgr.wg.Add(1)
+	go func() {
+		defer mgr.wg.Done()
+		if err := git.SweepRefConversions(p.ReposDir()); err != nil {
+			slog.Warn("remove what gate conversions left failed", "error", err)
+		}
+	}()
+}
+
 type gateMigrationStats struct {
 	Gates    int
 	Current  int
 	Migrated int
 	Rejected int
 	Failed   int
+	// Dirs are the gates counted in Gates, the ones later startup phases act on.
+	Dirs []string
 }
 
 var ensureGateHooksPathIsolation = git.EnsureHooksPathIsolation
@@ -1040,7 +1089,9 @@ var reapRunDocker = dockerreap.ReapAndLog
 // directories with the strict <id>.git shape. Every unstamped candidate is
 // structurally checked and explicitly verified as bare before any hook or Git
 // mutation. A completed, content-versioned stamp makes normal restarts a cheap
-// filesystem-only pass instead of six Git subprocesses per gate.
+// filesystem-only pass instead of six Git subprocesses per gate. Every
+// candidate, stamped or not, first has its ref format restored where an older
+// git init dropped it, and the directories of ref conversions are passed over.
 func migrateGateConfigs(ctx context.Context, d *db.DB, p *paths.Paths) gateMigrationStats {
 	var stats gateMigrationStats
 	candidates := make(map[string]struct{})
@@ -1072,6 +1123,9 @@ func migrateGateConfigs(ctx context.Context, d *db.DB, p *paths.Paths) gateMigra
 			continue
 		}
 		name := entry.Name()
+		if git.IsRefConversionDir(name) {
+			continue // SweepRefConversions removes it
+		}
 		id := strings.TrimSuffix(name, ".git")
 		if id == name || id == "" || filepath.Base(name) != name {
 			stats.Rejected++
@@ -1085,14 +1139,29 @@ func migrateGateConfigs(ctx context.Context, d *db.DB, p *paths.Paths) gateMigra
 		dirs = append(dirs, bareDir)
 	}
 	sort.Strings(dirs)
+	accept := func(bareDir string) {
+		stats.Gates++
+		stats.Dirs = append(stats.Dirs, bareDir)
+	}
 	for _, bareDir := range dirs {
+		// First, also for a gate whose stamp is current: no run resumes on a
+		// gate that hides its refs.
+		repaired, err := git.RepairRefFormat(ctx, bareDir)
+		if err != nil {
+			stats.Failed++
+			slog.Warn("restore the gate's ref format failed", "bare", bareDir, "error", err)
+			continue
+		}
+		if repaired {
+			slog.Warn("restored the gate's ref format", "bare", bareDir)
+		}
 		if !git.LooksLikeBareRepository(bareDir) {
 			stats.Rejected++
 			slog.Warn("rejecting invalid gate directory", "bare", bareDir)
 			continue
 		}
 		if git.GateConfigCurrent(bareDir) {
-			stats.Gates++
+			accept(bareDir)
 			stats.Current++
 			continue
 		}
@@ -1101,7 +1170,7 @@ func migrateGateConfigs(ctx context.Context, d *db.DB, p *paths.Paths) gateMigra
 			slog.Warn("rejecting non-bare gate directory", "bare", bareDir, "error", err)
 			continue
 		}
-		stats.Gates++
+		accept(bareDir)
 		if err := migrateGateConfig(ctx, bareDir); err != nil {
 			stats.Failed++
 			slog.Warn("migrate gate config failed", "bare", bareDir, "error", err)
