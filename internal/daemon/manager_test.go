@@ -1278,8 +1278,13 @@ func TestPushReceivedReturnsBeforeIntentSummarization(t *testing.T) {
 		return []pipeline.Step{step}
 	})
 
-	slowClaude := writeSlowMockClaude(t, t.TempDir())
-	if err := os.WriteFile(p.ConfigFile(), []byte("agent: claude\nagent_path_override:\n  claude: "+slowClaude+"\n"), 0o644); err != nil {
+	heldClaude, startedPath, releasePath := writeHeldMockClaude(t, t.TempDir())
+	t.Cleanup(func() {
+		if err := os.WriteFile(releasePath, nil, 0o644); err != nil {
+			t.Error(err)
+		}
+	})
+	if err := os.WriteFile(p.ConfigFile(), []byte("agent: claude\nagent_path_override:\n  claude: "+heldClaude+"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 
@@ -1294,33 +1299,22 @@ func TestPushReceivedReturnsBeforeIntentSummarization(t *testing.T) {
 	}
 	defer client.Close()
 
-	started := time.Now()
+	// PushReceived must answer while the agent cannot: the stand-in holds any
+	// call to it until released, or for about two minutes, so a start that ran it
+	// inline does not answer within waitLimit.
 	var result ipc.PushReceivedResult
-	err = client.Call(ipc.MethodPushReceived, &ipc.PushReceivedParams{
+	if err := client.CallWithTimeout(ipc.MethodPushReceived, &ipc.PushReceivedParams{
 		Gate: p.RepoDir("intent-start-run-repo"),
 		Ref:  "refs/heads/main",
 		Old:  "0000000000000000000000000000000000000000",
 		New:  headSHA,
-	}, &result)
-	if err != nil {
-		t.Fatal(err)
+	}, &result, waitLimit); err != nil {
+		t.Fatalf("PushReceived did not answer while the agent was held: %v", err)
 	}
-	// The 3s slowClaude script is not on this test's synchronous path (the
-	// review step here is a mockPassStep and the "claude" agent is explicit,
-	// so ResolveAgent never probes it): what this bound really guards is
-	// startRun's synchronous git plumbing (worktree add, identity copy,
-	// fetch, resolve-ref, config loads) staying well clear of the 3s the
-	// pipeline goroutine's slow agent call would take if it ever ran inline.
-	// Windows process-spawn overhead across those several git subprocess
-	// calls is much higher than on macOS/Linux, so Windows gets generous
-	// headroom while non-Windows keeps the tight bound that would catch a
-	// real regression in startRun's synchronous git plumbing.
-	maxElapsed := 2500 * time.Millisecond
-	if runtimeGOOS == "windows" {
-		maxElapsed = 8 * time.Second
-	}
-	if elapsed := time.Since(started); elapsed > maxElapsed {
-		t.Fatalf("PushReceived took %s, want under %s", elapsed, maxElapsed)
+	// An inline call cut short by a deadline of its own would still answer, so
+	// the agent must not have been started at all.
+	if _, err := os.Stat(startedPath); !os.IsNotExist(err) {
+		t.Fatalf("PushReceived ran the slow agent before it answered (stat started marker: %v)", err)
 	}
 	if result.RunID == "" {
 		t.Fatal("expected non-empty run ID")
