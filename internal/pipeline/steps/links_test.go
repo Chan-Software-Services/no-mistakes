@@ -79,7 +79,7 @@ func TestSavePreparationIndex_RefusesALinkAtTheIndex(t *testing.T) {
 	linkOutside(t, filepath.Join(gitDir, "index"), "log.txt")
 	snapshot := filepath.Join(t.TempDir(), "index")
 
-	if _, err := savePreparationIndex(filepath.Join(gitDir, "index"), snapshot); err == nil {
+	if _, err := savePreparationIndex(filepath.Join(gitDir, "index"), snapshot, gitDir); err == nil {
 		t.Error("no error for a link at the index")
 	}
 	if data, err := os.ReadFile(snapshot); err == nil {
@@ -105,6 +105,70 @@ func TestSavePreparationIndex_RefusesALinkedFolderBelowTheAdminFolder(t *testing
 	}
 	if data, err := os.ReadFile(snapshot); err == nil {
 		t.Errorf("the snapshot holds %q", data)
+	}
+}
+
+func TestSavePreparationIndex_RefusesAnIndexOutsideTheRunsFolders(t *testing.T) {
+	adm, outside := t.TempDir(), t.TempDir()
+	index := filepath.Join(outside, "index")
+	if err := os.WriteFile(index, []byte(outsideText), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	snapshot := filepath.Join(t.TempDir(), "index")
+
+	if _, err := savePreparationIndex(index, snapshot, adm); err == nil {
+		t.Error("no error for an index outside the run's folders")
+	}
+	if data, err := os.ReadFile(snapshot); err == nil {
+		t.Errorf("the snapshot holds %q", data)
+	}
+}
+
+// The run's worktree is a linked worktree of the gate, so git keeps its index
+// and its submodule's in the gate's folder for it. The gate and the worktree are
+// reached through a link to the folder above them, as a linked home folder is.
+func TestSnapshotPreparationState_RefusesAnIndexOutsideTheRunsFolders(t *testing.T) {
+	dir, _, _ := setupGitRepo(t)
+	module := t.TempDir()
+	gitCmd(t, module, "init", "-b", "main")
+	gitCmd(t, module, "config", "user.name", "test")
+	gitCmd(t, module, "config", "user.email", "test@example.com")
+	gitCmd(t, module, "commit", "--allow-empty", "-m", "module base")
+	gitCmd(t, dir, "-c", "protocol.file.allow=always", "submodule", "add", module, "module")
+	gitCmd(t, dir, "commit", "-m", "add module")
+
+	top := t.TempDir()
+	home := filepath.Join(top, "home")
+	if err := os.Mkdir(home, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	alias := filepath.Join(top, "alias")
+	if err := os.Symlink(home, alias); err != nil {
+		alias = home
+	}
+	gate, workDir := filepath.Join(alias, "gate"), filepath.Join(alias, "run")
+	gitCmd(t, dir, "clone", "--bare", ".", gate)
+	gitCmd(t, gate, "worktree", "add", "--detach", workDir, gitCmd(t, dir, "rev-parse", "HEAD"))
+	gitCmd(t, workDir, "-c", "protocol.file.allow=always", "submodule", "update", "--init")
+
+	ctx := context.Background()
+	snapshot, err := snapshotPreparationState(ctx, workDir, gate)
+	if err != nil {
+		t.Fatalf("snapshot the run's own indexes: %v", err)
+	}
+	snapshot.remove()
+
+	gitFile := filepath.Join(workDir, "module", ".git")
+	if err := os.WriteFile(gitFile, []byte("gitdir: "+filepath.Join(module, ".git")+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err = snapshotPreparationState(ctx, workDir, gate)
+	if err == nil {
+		snapshot.remove()
+		t.Fatal("no error for a submodule's index outside the run's folders")
+	}
+	if !strings.Contains(err.Error(), "outside the run's worktree") {
+		t.Errorf("error = %v, want one that says the index is outside the run's folders", err)
 	}
 }
 

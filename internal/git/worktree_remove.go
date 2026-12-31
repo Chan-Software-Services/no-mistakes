@@ -186,6 +186,32 @@ func worktreeAdminDir(ctx context.Context, repoDir, wtPath string) (string, erro
 	return adminDir, nil
 }
 
+// WorktreeAdminEntries returns the admin directories of the bare repository at
+// gateDir whose gitdir file names the .git file of the worktree at wtPath. It
+// takes them from the repository's side and reads nothing in the worktree.
+func WorktreeAdminEntries(gateDir, wtPath string) ([]string, error) {
+	worktreesDir := filepath.Join(gateDir, "worktrees")
+	entries, err := os.ReadDir(worktreesDir)
+	if os.IsNotExist(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var adminDirs []string
+	for _, entry := range entries {
+		adminDir := filepath.Join(worktreesDir, entry.Name())
+		data, err := nofollow.ReadFile(filepath.Join(adminDir, worktreeAdminGitdir))
+		if err != nil {
+			continue
+		}
+		if gitdirFileNames(adminDir, worktreeAdminGitdir, data, wtPath) == nil {
+			adminDirs = append(adminDirs, adminDir)
+		}
+	}
+	return adminDirs, nil
+}
+
 // withoutPath is err without the path it is about, for a path that was read from
 // a file.
 func withoutPath(err error) error {

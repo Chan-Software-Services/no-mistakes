@@ -180,7 +180,16 @@ func snapshotPreparationState(ctx context.Context, workDir, gateDir string) (pre
 		return preparationSnapshot{}, fmt.Errorf("create preparation snapshot: %w", err)
 	}
 	snapshot := preparationSnapshot{dir: dir}
-	if err := snapshot.captureRepository(ctx, workDir, workDir, "root"); err != nil {
+	// The run's own folders, outside which no index is read: its worktree, and
+	// the gate's folder for that worktree. The gate says which that is, not the
+	// worktree's .git file.
+	runFolders, err := git.WorktreeAdminEntries(gateDir, workDir)
+	if err != nil {
+		snapshot.remove()
+		return preparationSnapshot{}, fmt.Errorf("find the gate's folder for the worktree: %w", err)
+	}
+	runFolders = append(runFolders, workDir)
+	if err := snapshot.captureRepository(ctx, runFolders, workDir, workDir, "root"); err != nil {
 		snapshot.remove()
 		return preparationSnapshot{}, err
 	}
@@ -194,7 +203,7 @@ func snapshotPreparationState(ctx context.Context, workDir, gateDir string) (pre
 		if !submodule.initialized {
 			continue
 		}
-		if err := snapshot.captureRepository(ctx, workDir, filepath.Join(submodule.parentWorkDir, submodule.path), fmt.Sprintf("submodule-%d", i)); err != nil {
+		if err := snapshot.captureRepository(ctx, runFolders, workDir, filepath.Join(submodule.parentWorkDir, submodule.path), fmt.Sprintf("submodule-%d", i)); err != nil {
 			snapshot.remove()
 			return preparationSnapshot{}, err
 		}
@@ -337,7 +346,7 @@ func preparationRelativePath(path string) (string, error) {
 	return path, nil
 }
 
-func (s *preparationSnapshot) captureRepository(ctx context.Context, runDir, workDir, name string) error {
+func (s *preparationSnapshot) captureRepository(ctx context.Context, runFolders []string, runDir, workDir, name string) error {
 	head, err := git.HeadSHA(ctx, workDir)
 	if err != nil {
 		return fmt.Errorf("resolve %s head before preparation: %w", name, err)
@@ -353,13 +362,9 @@ func (s *preparationSnapshot) captureRepository(ctx context.Context, runDir, wor
 		return fmt.Errorf("resolve %s index: %w", name, err)
 	}
 	indexSnapshot := filepath.Join(dir, "index")
-	adminDir, err := git.Run(ctx, runDir, "rev-parse", "--absolute-git-dir")
+	indexDir, err := savePreparationIndex(indexPath, indexSnapshot, runFolders...)
 	if err != nil {
-		return fmt.Errorf("resolve %s index: %w", name, err)
-	}
-	indexDir, err := savePreparationIndex(indexPath, indexSnapshot, filepath.Clean(adminDir), runDir)
-	if err != nil {
-		return fmt.Errorf("snapshot %s index: %w", name, err)
+		return fmt.Errorf("snapshot %s index of %s: %w", name, workDir, err)
 	}
 	for _, patch := range []struct {
 		path string
@@ -400,8 +405,8 @@ func (s *preparationSnapshot) captureRepository(ctx context.Context, runDir, wor
 
 // savePreparationIndex copies the index at indexPath to snapshot, and returns
 // the directory the index was read from. runFolders are the run's own folders:
-// an index below one is not read through a folder that leads out of it. It
-// refuses a link at the index.
+// the index is read below one of them. It refuses an index outside all of them,
+// a folder below them that leads out, and a link at the index.
 func savePreparationIndex(indexPath, snapshot string, runFolders ...string) (os.FileInfo, error) {
 	dir, err := openPreparationIndexDir(filepath.Dir(indexPath), runFolders)
 	if err != nil {
@@ -423,23 +428,31 @@ func savePreparationIndex(indexPath, snapshot string, runFolders ...string) (os.
 	return indexDir, nil
 }
 
-// openPreparationIndexDir opens the directory dir, which holds an index. Where
-// dir is in one of runFolders, it opens that folder and reaches dir by its name
-// there.
+// openPreparationIndexDir opens the directory dir, which holds an index, by its
+// name below the one of runFolders it is in, and refuses a dir in none of them.
 func openPreparationIndexDir(dir string, runFolders []string) (*os.Root, error) {
 	for _, folder := range runFolders {
-		name, err := filepath.Rel(folder, dir)
-		if err != nil || !filepath.IsLocal(name) {
-			continue
+		// git reports a gitfile's target resolved, and the .git of a repository
+		// cloned in place by the worktree's path as given. Only the folders above
+		// folder are resolved, so a link at folder itself is still refused.
+		bases := []string{folder}
+		if parent, err := filepath.EvalSymlinks(filepath.Dir(folder)); err == nil {
+			bases = append(bases, filepath.Join(parent, filepath.Base(folder)))
 		}
-		root, err := nofollow.Open(folder)
-		if err != nil {
-			return nil, err
+		for _, base := range bases {
+			name, err := filepath.Rel(base, dir)
+			if err != nil || !filepath.IsLocal(name) {
+				continue
+			}
+			root, err := nofollow.Open(base)
+			if err != nil {
+				return nil, err
+			}
+			defer root.Close()
+			return nofollow.OpenSubdir(root, name)
 		}
-		defer root.Close()
-		return nofollow.OpenSubdir(root, name)
 	}
-	return nofollow.Open(dir)
+	return nil, errors.New("git reports the index outside the run's worktree and the gate's folder for it, so it is not read")
 }
 
 // savePreparationUntracked copies the untracked paths of the repository at
