@@ -3,12 +3,16 @@ package git
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
+	"maps"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -481,4 +485,611 @@ func TestInitBareWaitsForTheRefLock(t *testing.T) {
 		t.Fatal("InitBareWith did not run configure")
 	}
 	lockGateRefs(t, bare)()
+}
+
+// skipWithoutConversion skips a test of the conversion of a files gate.
+func skipWithoutConversion(t *testing.T) {
+	t.Helper()
+	skipWithoutReftable(t)
+	dir := t.TempDir()
+	a, b := filepath.Join(dir, "a"), filepath.Join(dir, "b")
+	for _, path := range []string{a, b} {
+		if err := os.Mkdir(path, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := exchangeDirs(a, b); err != nil {
+		t.Skipf("the file system of the temporary directory cannot exchange two directories: %v", err)
+	}
+}
+
+// newFilesGate makes a directory of gates with a files gate in it that has one
+// branch, main.
+func newFilesGate(t *testing.T) (gate, sha string) {
+	t.Helper()
+	gate = filepath.Join(t.TempDir(), "abc.git")
+	initGateOfFormat(t, gate, refFormatFiles)
+	return gate, pushMain(t, gate)
+}
+
+// inGate runs git on a gate.
+func inGate(t *testing.T, gate string, args ...string) string {
+	t.Helper()
+	return run(t, gate, "git", append([]string{"--git-dir=."}, args...)...)
+}
+
+// gateRefList is every ref of the gate and what its HEAD names.
+func gateRefList(t *testing.T, gate string) string {
+	t.Helper()
+	return inGate(t, gate, "for-each-ref", "--format=%(refname) %(objectname) %(symref)") +
+		"\nHEAD " + inGate(t, gate, "symbolic-ref", "HEAD")
+}
+
+// otherGateFiles is the content, mode and modification time of every file of
+// the gate that a change of the ref format leaves as it is.
+func otherGateFiles(t *testing.T, gate string) map[string]string {
+	t.Helper()
+	files := map[string]string{}
+	err := filepath.WalkDir(gate, func(path string, entry os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(gate, path)
+		if err != nil {
+			return err
+		}
+		switch filepath.ToSlash(rel) {
+		case "refs", "logs", "reftable":
+			return filepath.SkipDir
+		case "HEAD", "config", "packed-refs", gateRefLockName:
+			return nil
+		}
+		info, err := entry.Info()
+		if err != nil {
+			return err
+		}
+		switch {
+		case entry.Type()&os.ModeSymlink != 0:
+			target, err := os.Readlink(path)
+			if err != nil {
+				return err
+			}
+			files[rel] = "link to " + target
+		case entry.IsDir():
+			files[rel] = info.Mode().String()
+		default:
+			content, err := os.ReadFile(path)
+			if err != nil {
+				return err
+			}
+			files[rel] = fmt.Sprintf("%s %d %x", info.Mode(), info.ModTime().UnixNano(), content)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return files
+}
+
+// conversionDirs names what conversions left beside the gate.
+func conversionDirs(t *testing.T, gate string) []string {
+	t.Helper()
+	entries, err := os.ReadDir(filepath.Dir(gate))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var dirs []string
+	for _, entry := range entries {
+		if IsRefConversionDir(entry.Name()) {
+			dirs = append(dirs, entry.Name())
+		}
+	}
+	return dirs
+}
+
+func convertGate(t *testing.T, gate string, want RefConversion) (reason string) {
+	t.Helper()
+	got, reason, err := ConvertRefsToReftable(context.Background(), gate)
+	if err != nil {
+		t.Fatalf("convert the gate: %v", err)
+	}
+	if got != want {
+		t.Fatalf("result = %v (%s), want %v", got, reason, want)
+	}
+	return reason
+}
+
+func TestConvertRefsKeepsTheWholeGate(t *testing.T) {
+	skipWithoutConversion(t)
+	ctx := context.Background()
+	reposDir := t.TempDir()
+	gate := filepath.Join(reposDir, "abc.git")
+	initGateOfFormat(t, gate, refFormatFiles)
+	inGate(t, gate, "config", "core.logAllRefUpdates", "always")
+	inGate(t, gate, "remote", "add", "origin", "https://example.com/project.git")
+	if err := IsolateHooksPath(ctx, gate); err != nil {
+		t.Fatal(err)
+	}
+
+	repo := initTestRepo(t)
+	run(t, repo, "git", "tag", "-a", "v1", "-m", "v1")
+	run(t, repo, "git", "push", "--quiet", gate, "HEAD:refs/heads/main", "refs/tags/v1")
+	inGate(t, gate, "repack", "-adq") // a packed object
+	writeFile(t, filepath.Join(repo, "two.txt"), "two\n")
+	run(t, repo, "git", "add", ".")
+	run(t, repo, "git", "commit", "-m", "two")
+	run(t, repo, "git", "push", "--quiet", gate, "HEAD:refs/heads/main") // a loose one
+	sha := run(t, repo, "git", "rev-parse", "HEAD")
+
+	inGate(t, gate, "update-ref", "refs/no-mistakes/archive/one", sha)
+	inGate(t, gate, "symbolic-ref", "refs/heads/alias", "refs/heads/main")
+	inGate(t, gate, "symbolic-ref", "HEAD", "refs/heads/main")
+	hook := filepath.Join(gate, "hooks", "custom")
+	writeFile(t, hook, "#!/bin/sh\n")
+	if err := os.Chmod(hook, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("custom", filepath.Join(gate, "hooks", "linked")); err != nil {
+		t.Fatal(err)
+	}
+	leftover := filepath.Join(gate, "worktrees", "leftover")
+	if err := os.MkdirAll(leftover, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(leftover, "HEAD"), sha+"\n")
+	if err := os.Chmod(gate, 0o750); err != nil {
+		t.Fatal(err)
+	}
+
+	reflog := func() string {
+		return inGate(t, gate, "log", "-g", "--format=%H %gd %gn %gs", "refs/heads/main")
+	}
+	config := func() string {
+		return inGate(t, gate, "config", "--get", "remote.origin.url") + " " +
+			inGate(t, gate, "config", "--get", "extensions.worktreeConfig") + " " +
+			inGate(t, gate, "config", "--get", "core.hookspath")
+	}
+	wantRefs, wantLog, wantConfig, wantFiles := gateRefList(t, gate), reflog(), config(), otherGateFiles(t, gate)
+
+	convertGate(t, gate, RefsConverted)
+
+	if got := refFormat(t, gate); got != refFormatReftable {
+		t.Errorf("ref format = %q, want %q", got, refFormatReftable)
+	}
+	if got := gateRefList(t, gate); got != wantRefs {
+		t.Errorf("refs =\n%s\nwant\n%s", got, wantRefs)
+	}
+	if got := reflog(); got != wantLog {
+		t.Errorf("reflog =\n%s\nwant\n%s", got, wantLog)
+	}
+	if got := config(); got != wantConfig {
+		t.Errorf("config = %q, want %q", got, wantConfig)
+	}
+	if got := otherGateFiles(t, gate); !maps.Equal(got, wantFiles) {
+		t.Errorf("files =\n%v\nwant\n%v", got, wantFiles)
+	}
+	info, err := os.Stat(gate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := info.Mode().Perm(); got != 0o750 {
+		t.Errorf("mode of the gate = %o, want 750", got)
+	}
+	inGate(t, gate, "fsck")
+
+	writeFile(t, filepath.Join(repo, "three.txt"), "three\n")
+	run(t, repo, "git", "add", ".")
+	run(t, repo, "git", "commit", "-m", "three")
+	run(t, repo, "git", "push", "--quiet", gate, "HEAD:refs/heads/main")
+	if err := WorktreeAdd(ctx, gate, filepath.Join(t.TempDir(), "wt"), sha); err != nil {
+		t.Fatalf("add a worktree: %v", err)
+	}
+
+	// A sweep deletes the old gate, and it alone.
+	if dirs := conversionDirs(t, gate); len(dirs) != 1 {
+		t.Errorf("beside the gate: %v, want the old gate", dirs)
+	}
+	if err := SweepRefConversions(reposDir); err != nil {
+		t.Fatal(err)
+	}
+	if dirs := conversionDirs(t, gate); len(dirs) != 0 {
+		t.Errorf("beside the gate after a sweep: %v", dirs)
+	}
+	inGate(t, gate, "fsck")
+
+	// A gate that borrows an object by a relative path keeps it.
+	donor := filepath.Join(reposDir, "donor.git")
+	initGateOfFormat(t, donor, refFormatFiles)
+	borrowed := pushMain(t, donor)
+	borrower := filepath.Join(reposDir, "def.git")
+	initGateOfFormat(t, borrower, refFormatFiles)
+	writeFile(t, filepath.Join(borrower, "objects", "info", "alternates"), "../../donor.git/objects\n")
+	inGate(t, borrower, "update-ref", "refs/heads/main", borrowed)
+	convertGate(t, borrower, RefsConverted)
+	inGate(t, borrower, "cat-file", "-e", borrowed+"^{commit}")
+}
+
+// copyTestGate copies a gate for a test that changes it.
+func copyTestGate(t *testing.T, from string) string {
+	t.Helper()
+	to := filepath.Join(t.TempDir(), "abc.git")
+	if err := os.CopyFS(to, os.DirFS(from)); err != nil {
+		t.Fatal(err)
+	}
+	return to
+}
+
+// atStage has the next conversions call at at each of their stages.
+func atStage(t *testing.T, at func(conversionStage) error) {
+	t.Helper()
+	old := atConversionStage
+	atConversionStage = at
+	t.Cleanup(func() { atConversionStage = old })
+}
+
+// assertGateIsWhole checks that the gate has the given refs and passes git's
+// check of them.
+func assertGateIsWhole(t *testing.T, gate, wantRefs string) {
+	t.Helper()
+	if got := gateRefList(t, gate); got != wantRefs {
+		t.Errorf("refs =\n%s\nwant\n%s", got, wantRefs)
+	}
+	if gitVersionAtLeast(gitVersion(context.Background()), 2, 47) {
+		inGate(t, gate, "refs", "verify")
+	}
+}
+
+func TestConvertRefsDefersAGateWithAWorktree(t *testing.T) {
+	skipWithoutConversion(t)
+	gate, sha := newFilesGate(t)
+	worktree := filepath.Join(t.TempDir(), "wt")
+	if err := WorktreeAdd(context.Background(), gate, worktree, sha); err != nil {
+		t.Fatal(err)
+	}
+
+	if reason := convertGate(t, gate, RefsDeferred); reason != "a run's worktree is there" {
+		t.Errorf("reason = %q", reason)
+	}
+	if got := refFormat(t, gate); got != refFormatFiles {
+		t.Errorf("ref format = %q, want %s", got, refFormatFiles)
+	}
+	if got := run(t, worktree, "git", "rev-parse", "HEAD"); got != sha {
+		t.Errorf("HEAD of the worktree = %s, want %s", got, sha)
+	}
+
+	// An entry that git does not list is a leftover, not a worktree.
+	links, err := filepath.Glob(filepath.Join(gate, "worktrees", "*", "gitdir"))
+	if err != nil || len(links) != 1 {
+		t.Fatalf("gitdir files = %v, %v", links, err)
+	}
+	if err := os.Remove(links[0]); err != nil {
+		t.Fatal(err)
+	}
+	convertGate(t, gate, RefsConverted)
+}
+
+func TestConvertRefsLeavesAConvertedGateAlone(t *testing.T) {
+	skipWithoutReftable(t)
+	gate := filepath.Join(t.TempDir(), "abc.git")
+	initGateOfFormat(t, gate, refFormatReftable)
+	standInGit(t, "exit 1")
+
+	convertGate(t, gate, RefsCurrent)
+
+	if dirs := conversionDirs(t, gate); len(dirs) != 0 {
+		t.Errorf("beside the gate: %v", dirs)
+	}
+}
+
+func TestConvertRefsStoppedAtEachStep(t *testing.T) {
+	skipWithoutConversion(t)
+	files, _ := newFilesGate(t)
+	stopped := errors.New("stopped here")
+
+	for name, at := range map[string]conversionStage{
+		"before the directory of the copy": beforeCopyDir,
+		"before the copy":                  beforeCopy,
+		"before the migration":             beforeMigrate,
+		"before the gate is checked again": beforeRecheck,
+		"before the exchange":              beforeExchange,
+		"after the exchange":               afterExchange,
+	} {
+		t.Run(name, func(t *testing.T) {
+			gate := copyTestGate(t, files)
+			want := gateRefList(t, gate)
+			atStage(t, func(stage conversionStage) error {
+				if stage == at {
+					return stopped
+				}
+				return nil
+			})
+
+			if _, _, err := ConvertRefsToReftable(context.Background(), gate); !errors.Is(err, stopped) {
+				t.Fatalf("error = %v, want the stop", err)
+			}
+
+			assertGateIsWhole(t, gate, want)
+			if dirs := conversionDirs(t, gate); len(dirs) > 1 {
+				t.Errorf("beside the gate: %v, want at most one directory", dirs)
+			}
+
+			atStage(t, func(conversionStage) error { return nil })
+			again := RefsConverted
+			if at == afterExchange {
+				again = RefsCurrent
+			}
+			convertGate(t, gate, again)
+			if err := SweepRefConversions(filepath.Dir(gate)); err != nil {
+				t.Fatal(err)
+			}
+			assertGateIsWhole(t, gate, want)
+			if got := refFormat(t, gate); got != refFormatReftable {
+				t.Errorf("ref format = %q, want %q", got, refFormatReftable)
+			}
+			if dirs := conversionDirs(t, gate); len(dirs) != 0 {
+				t.Errorf("beside the gate after a sweep: %v", dirs)
+			}
+		})
+	}
+}
+
+// assertLeftOnFiles checks that a conversion left the gate as it was.
+func assertLeftOnFiles(t *testing.T, gate, wantRefs string) {
+	t.Helper()
+	assertGateIsWhole(t, gate, wantRefs)
+	if got := refFormat(t, gate); got != refFormatFiles {
+		t.Errorf("ref format = %q, want %s", got, refFormatFiles)
+	}
+}
+
+func TestConvertRefsLeavesTheGateAfterAFailure(t *testing.T) {
+	skipWithoutConversion(t)
+	files, _ := newFilesGate(t)
+	inGate(t, files, "update-ref", "refs/heads/other", "refs/heads/main")
+
+	for name, breakIt := range map[string]func(t *testing.T, gate string){
+		"the migration fails": func(t *testing.T, _ string) {
+			standInGit(t, `case "$*" in *"refs migrate"*) exit 1 ;; esac`)
+		},
+		"the migration drops a ref": func(t *testing.T, _ string) {
+			realGit, err := testgit.RealGit()
+			if err != nil {
+				t.Fatal(err)
+			}
+			standInGit(t, fmt.Sprintf(`case "$*" in *"refs migrate"*)
+'%[1]s' "$@" || exit 1
+'%[1]s' "$1" update-ref -d refs/heads/other
+exit 0 ;; esac`, realGit))
+		},
+		"the gate holds a socket": func(t *testing.T, gate string) {
+			if runtime.GOOS == "windows" {
+				t.Skip("no socket files")
+			}
+			// A socket's path has to be short, so it is bound by a relative one.
+			t.Chdir(gate)
+			socket, err := net.Listen("unix", "socket")
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { socket.Close() })
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			gate := copyTestGate(t, files)
+			want := gateRefList(t, gate)
+			breakIt(t, gate)
+
+			result, reason, err := ConvertRefsToReftable(context.Background(), gate)
+			if err == nil {
+				t.Fatalf("result = %v (%s), want an error", result, reason)
+			}
+
+			assertLeftOnFiles(t, gate, want)
+		})
+	}
+}
+
+func TestConvertRefsDefersAGateInUse(t *testing.T) {
+	skipWithoutConversion(t)
+	files, _ := newFilesGate(t)
+
+	for _, mark := range []string{"gc.pid", filepath.Join("objects", "maintenance.lock")} {
+		for _, tc := range []struct {
+			name string
+			age  time.Duration
+			want RefConversion
+		}{
+			{name: "fresh", want: RefsDeferred},
+			{name: "13 hours old", age: 13 * time.Hour, want: RefsConverted},
+		} {
+			t.Run(filepath.ToSlash(mark)+" "+tc.name, func(t *testing.T) {
+				gate := copyTestGate(t, files)
+				path := filepath.Join(gate, mark)
+				writeFile(t, path, "1 host\n")
+				then := time.Now().Add(-tc.age)
+				if err := os.Chtimes(path, then, then); err != nil {
+					t.Fatal(err)
+				}
+
+				reason := convertGate(t, gate, tc.want)
+				if tc.want == RefsDeferred && reason != "git is maintaining it" {
+					t.Errorf("reason = %q", reason)
+				}
+			})
+		}
+	}
+
+	t.Run("its ref lock is shared", func(t *testing.T) {
+		gate := copyTestGate(t, files)
+		unlock := shareGateRefs(t, gate)
+		defer unlock()
+
+		started := time.Now()
+		if reason := convertGate(t, gate, RefsDeferred); reason != "another no-mistakes process is using its refs" {
+			t.Errorf("reason = %q", reason)
+		}
+		if waited := time.Since(started); waited > 5*time.Second {
+			t.Errorf("waited %v for the lock", waited)
+		}
+	})
+
+	realGit, err := testgit.RealGit()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, change := range map[string]string{
+		"a ref is added":            `'%[1]s' --git-dir='%[2]s' update-ref refs/heads/added refs/heads/main`,
+		"an object file is added":   `echo added | '%[1]s' --git-dir='%[2]s' hash-object -w --stdin >/dev/null`,
+		"the config changes":        `'%[1]s' --git-dir='%[2]s' config nm.added yes`,
+		"a hook changes in content": `echo '# more' >> '%[2]s/hooks/pre-receive'`,
+	} {
+		t.Run(name+" during the conversion", func(t *testing.T) {
+			gate := copyTestGate(t, files)
+			writeFile(t, filepath.Join(gate, "hooks", "pre-receive"), "#!/bin/sh\n")
+			standInGit(t, fmt.Sprintf(`case "$*" in *"refs migrate"*) `+change+` ;; esac`, realGit, gate))
+
+			if reason := convertGate(t, gate, RefsDeferred); reason != "another process changed it during the conversion" {
+				t.Errorf("reason = %q", reason)
+			}
+			if got := refFormat(t, gate); got != refFormatFiles {
+				t.Errorf("ref format = %q, want %s", got, refFormatFiles)
+			}
+			if name == "a ref is added" {
+				inGate(t, gate, "rev-parse", "--verify", "refs/heads/added")
+			}
+		})
+	}
+}
+
+func TestConvertRefsDefersWithoutAnExchange(t *testing.T) {
+	skipWithoutConversion(t)
+	gate, _ := newFilesGate(t)
+	want := gateRefList(t, gate)
+	old := exchangeDirs
+	exchangeDirs = func(string, string) error { return syscall.EINVAL }
+	t.Cleanup(func() { exchangeDirs = old })
+
+	if reason := convertGate(t, gate, RefsDeferred); reason != "its file system cannot exchange two directories" {
+		t.Errorf("reason = %q", reason)
+	}
+
+	assertLeftOnFiles(t, gate, want)
+	dirs := conversionDirs(t, gate)
+	if len(dirs) != 1 {
+		t.Fatalf("beside the gate: %v", dirs)
+	}
+	entries, err := os.ReadDir(filepath.Join(filepath.Dir(gate), dirs[0]))
+	if err != nil || len(entries) != 0 {
+		t.Errorf("copied before the exchange was tried: %v, %v", entries, err)
+	}
+}
+
+func TestRemoveGateAtEachStepOfAConversion(t *testing.T) {
+	skipWithoutConversion(t)
+	files, _ := newFilesGate(t)
+
+	assertGone := func(t *testing.T, gate string) {
+		t.Helper()
+		if _, err := os.Lstat(gate); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("the gate is still at its path: %v", err)
+		}
+		if err := SweepRefConversions(filepath.Dir(gate)); err != nil {
+			t.Fatal(err)
+		}
+		left, err := os.ReadDir(filepath.Dir(gate))
+		if err != nil || len(left) != 0 {
+			t.Errorf("left beside the gate after a sweep: %v, %v", left, err)
+		}
+	}
+
+	for name, at := range map[string]conversionStage{
+		"before the listing":               beforeListing,
+		"before the directory of the copy": beforeCopyDir,
+		"before the copy":                  beforeCopy,
+		"before the migration":             beforeMigrate,
+		"before the gate is checked again": beforeRecheck,
+		"before the exchange":              beforeExchange,
+		"after the exchange":               afterExchange,
+	} {
+		t.Run(name, func(t *testing.T) {
+			gate := copyTestGate(t, files)
+			removed := false
+			atStage(t, func(stage conversionStage) error {
+				if stage == at {
+					removed = true
+					if err := RemoveGate(gate); err != nil {
+						t.Errorf("remove the gate: %v", err)
+					}
+				}
+				return nil
+			})
+
+			result, _, err := ConvertRefsToReftable(context.Background(), gate)
+			if !removed {
+				t.Fatal("the conversion did not get that far")
+			}
+			if at != afterExchange && err == nil {
+				t.Errorf("the conversion of a removed gate ended with result %v", result)
+			}
+
+			assertGone(t, gate)
+		})
+	}
+
+	t.Run("a gate that cannot be renamed", func(t *testing.T) {
+		gate := copyTestGate(t, files)
+		old := renameGate
+		renameGate = func(string, string) error { return syscall.EACCES }
+		t.Cleanup(func() { renameGate = old })
+
+		if err := RemoveGate(gate); err != nil {
+			t.Fatal(err)
+		}
+		assertGone(t, gate)
+	})
+
+	t.Run("no gate", func(t *testing.T) {
+		if err := RemoveGate(filepath.Join(t.TempDir(), "repos", "abc.git")); err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
+func TestTheRefLockHoldsAcrossTheExchange(t *testing.T) {
+	skipWithoutConversion(t)
+	gate, _ := newFilesGate(t)
+	unlock := lockGateRefs(t, gate)
+	copyDir := filepath.Join(filepath.Dir(gate), "abc.git"+conversionDirMark+"1")
+	if err := os.Mkdir(copyDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := copyGate(context.Background(), gate, copyDir); err != nil {
+		t.Fatal(err)
+	}
+	if err := exchangeDirs(gate, copyDir); err != nil {
+		t.Fatal(err)
+	}
+
+	assertGateRefsHeld(t, gate)
+	unlock()
+	lockGateRefs(t, gate)()
+}
+
+func TestSweepRefConversionsDeletesNothingItCannotSync(t *testing.T) {
+	reposDir := t.TempDir()
+	leftover := filepath.Join(reposDir, "abc.git"+conversionDirMark+"1")
+	if err := os.Mkdir(leftover, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sync := syncDir
+	syncDir = func(string) error { return errors.New("not on disk") }
+	t.Cleanup(func() { syncDir = sync })
+
+	if err := SweepRefConversions(reposDir); err == nil {
+		t.Error("a sweep that could not sync reported no error")
+	}
+	if _, err := os.Stat(leftover); err != nil {
+		t.Errorf("the sweep deleted what it could not sync: %v", err)
+	}
 }
