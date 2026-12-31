@@ -61,6 +61,8 @@ metadata:
 - With a launcher set, a directory written at or below a run worktree path that resolves outside it starts nothing (`launcher.Leaves`).
   `launcher.ForDir` and `runWorktreeResolver` compare the spelling as written besides the resolved one, and such a start is never wrapped.
 - With or without a launcher, `preparationSubmodules` refuses a registered submodule path that resolves outside the worktree, before any git runs there.
+- With or without a launcher, what the daemon itself writes into a run's worktree after a program of the run has had it (preparation's restore of untracked files and directories, the document post-pass) goes through an `os.Root` of the worktree, never a joined path; `restorePreparationIndex` writes only into the directory the index was read from, and renames over the name.
+  Regressions: `TestPreparationRestore_WritesNothingOutsideTheWorktree`, `TestPreparationRestore_PutsTheIndexBackOnlyWhereItWasReadFrom`, `TestDocumentPostPass_WritesNothingOutsideTheWorktree`.
 - A launcher that did not start git is a `*launcher.RefusedError`, never an `*exec.ExitError`, so it is not read as git's answer.
   Its reason is the launcher's last line, so `Run.Refusal` takes redacted text.
 - Git that reaches a remote runs in the gate (`stepGateGitRun` in the steps).

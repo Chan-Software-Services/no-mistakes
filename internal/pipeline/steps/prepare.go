@@ -2,6 +2,7 @@ package steps
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"os"
@@ -154,6 +155,7 @@ type preparationRepositorySnapshot struct {
 	workDir       string
 	head          string
 	indexPath     string
+	indexDir      os.FileInfo
 	indexSnapshot string
 	stagedPatch   string
 	unstagedPatch string
@@ -333,8 +335,12 @@ func (s *preparationSnapshot) captureRepository(ctx context.Context, workDir, na
 	if err != nil {
 		return fmt.Errorf("read %s index: %w", name, err)
 	}
+	indexDir, err := os.Stat(filepath.Dir(indexPath))
+	if err != nil {
+		return fmt.Errorf("read %s index directory: %w", name, err)
+	}
 	indexSnapshot := filepath.Join(dir, "index")
-	if err := copyFile(indexPath, indexSnapshot, indexInfo.Mode().Perm()); err != nil {
+	if err := copyFile(filesystem{}, indexPath, indexSnapshot, indexInfo.Mode().Perm()); err != nil {
 		return fmt.Errorf("snapshot %s index: %w", name, err)
 	}
 	for _, patch := range []struct {
@@ -366,7 +372,7 @@ func (s *preparationSnapshot) captureRepository(ctx context.Context, workDir, na
 		if err := os.MkdirAll(filepath.Dir(filepath.Join(untrackedDir, path)), 0o700); err != nil {
 			return fmt.Errorf("create snapshot parent for %s: %w", path, err)
 		}
-		if err := copyPath(filepath.Join(workDir, path), filepath.Join(untrackedDir, path)); err != nil {
+		if err := copyPath(filesystem{}, filepath.Join(workDir, path), filepath.Join(untrackedDir, path)); err != nil {
 			return fmt.Errorf("snapshot untracked %s: %w", path, err)
 		}
 		if err := captureUntrackedDirectoryAncestors(workDir, filepath.Dir(path), directories); err != nil {
@@ -381,7 +387,7 @@ func (s *preparationSnapshot) captureRepository(ctx context.Context, workDir, na
 		directorySnapshots = append(directorySnapshots, preparationDirectorySnapshot{path: path, mode: mode})
 	}
 	s.repositories = append(s.repositories, preparationRepositorySnapshot{
-		workDir: workDir, head: head, indexPath: indexPath, indexSnapshot: indexSnapshot, stagedPatch: stagedPatch, unstagedPatch: unstagedPatch, untrackedDir: untrackedDir, directories: directorySnapshots,
+		workDir: workDir, head: head, indexPath: indexPath, indexDir: indexDir, indexSnapshot: indexSnapshot, stagedPatch: stagedPatch, unstagedPatch: unstagedPatch, untrackedDir: untrackedDir, directories: directorySnapshots,
 	})
 	return nil
 }
@@ -449,6 +455,13 @@ func (s preparationSnapshot) restore(ctx context.Context) error {
 		return errors.New("preparation snapshot has no root repository")
 	}
 	root := s.repositories[0]
+	// The daemon writes the untracked files back through the worktree's root,
+	// which refuses a path that leaves the worktree.
+	worktree, err := os.OpenRoot(root.workDir)
+	if err != nil {
+		return fmt.Errorf("open preparation worktree: %w", err)
+	}
+	defer worktree.Close()
 	if _, err := git.Run(ctx, root.workDir, "reset", "--hard", root.head); err != nil {
 		return err
 	}
@@ -476,11 +489,7 @@ func (s preparationSnapshot) restore(ctx context.Context) error {
 				return err
 			}
 		}
-		indexInfo, err := os.Stat(repository.indexSnapshot)
-		if err != nil {
-			return fmt.Errorf("read preparation index snapshot: %w", err)
-		}
-		if err := copyFile(repository.indexSnapshot, repository.indexPath, indexInfo.Mode().Perm()); err != nil {
+		if err := restorePreparationIndex(repository); err != nil {
 			return fmt.Errorf("restore preparation index: %w", err)
 		}
 		contents, err := os.ReadFile(repository.unstagedPatch)
@@ -492,23 +501,27 @@ func (s preparationSnapshot) restore(ctx context.Context) error {
 				return err
 			}
 		}
+		base, err := filepath.Rel(root.workDir, repository.workDir)
+		if err != nil {
+			return fmt.Errorf("locate preparation repository: %w", err)
+		}
 		entries, err := os.ReadDir(repository.untrackedDir)
 		if err != nil && !os.IsNotExist(err) {
 			return fmt.Errorf("read untracked preparation snapshot: %w", err)
 		}
 		if err == nil {
 			for _, entry := range entries {
-				if err := copyPath(filepath.Join(repository.untrackedDir, entry.Name()), filepath.Join(repository.workDir, entry.Name())); err != nil {
+				if err := copyPath(worktree, filepath.Join(repository.untrackedDir, entry.Name()), filepath.Join(base, entry.Name())); err != nil {
 					return fmt.Errorf("restore untracked %s: %w", entry.Name(), err)
 				}
 			}
 		}
 		for _, directory := range repository.directories {
-			path := filepath.Join(repository.workDir, directory.path)
-			if err := os.MkdirAll(path, directory.mode); err != nil {
+			path := filepath.Join(base, directory.path)
+			if err := worktree.MkdirAll(path, directory.mode); err != nil {
 				return fmt.Errorf("restore untracked directory %s: %w", directory.path, err)
 			}
-			if err := os.Chmod(path, directory.mode); err != nil {
+			if err := worktree.Chmod(path, directory.mode); err != nil {
 				return fmt.Errorf("restore untracked directory %s: %w", directory.path, err)
 			}
 		}
@@ -517,6 +530,35 @@ func (s preparationSnapshot) restore(ctx context.Context) error {
 		return err
 	}
 	return nil
+}
+
+// restorePreparationIndex puts the saved index back only into the directory it
+// was read from, and replaces what is at its name rather than writing into it.
+func restorePreparationIndex(repository preparationRepositorySnapshot) error {
+	info, err := os.Stat(repository.indexSnapshot)
+	if err != nil {
+		return err
+	}
+	dirPath := filepath.Dir(repository.indexPath)
+	dir, err := os.OpenRoot(dirPath)
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	opened, err := dir.Stat(".")
+	if err != nil {
+		return err
+	}
+	if !os.SameFile(opened, repository.indexDir) {
+		return fmt.Errorf("%s is not the directory the index was read from", dirPath)
+	}
+	temporary := "index-restore-" + rand.Text()
+	// Gone already once the rename has happened.
+	defer func() { _ = dir.Remove(temporary) }()
+	if err := copyFile(dir, repository.indexSnapshot, temporary, info.Mode().Perm()); err != nil {
+		return err
+	}
+	return dir.Rename(temporary, filepath.Base(repository.indexPath))
 }
 
 func preparationGitPath(ctx context.Context, workDir, name string) (string, error) {

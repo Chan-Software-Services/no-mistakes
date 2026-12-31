@@ -3,6 +3,8 @@ package steps
 import (
 	"context"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -323,6 +325,51 @@ func TestMarkdownIndentedCode(t *testing.T) {
 			}
 			if got.String() != want {
 				t.Errorf("rewritten as\n%q\nwant\n%q", got.String(), want)
+			}
+		})
+	}
+}
+
+// TestDocumentPostPass_WritesNothingOutsideTheWorktree: the post-pass leaves a
+// file outside the worktree as it was. A doc that is a link is passed over, and
+// one whose directory leads outside fails the pass.
+func TestDocumentPostPass_WritesNothingOutsideTheWorktree(t *testing.T) {
+	t.Parallel()
+	kept := verifiedDoc("2999-01-01", "Outside — text.")
+	for _, tc := range []struct {
+		name    string
+		path    string
+		target  string
+		refused bool
+	}{
+		{name: "the directory of a changed doc", path: "docs", target: ".", refused: true},
+		{name: "a changed doc", path: "docs/a.md", target: "a.md"},
+		{name: "a new doc", path: "new.md", target: "a.md"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			dir, baseSHA, headSHA := seedDocs(t, map[string]string{"docs/a.md": verifiedDoc("2020-01-01", "Alpha.")})
+			sctx, _ := newDocumentGuardContext(t, &mockAgent{name: "test"}, dir, baseSHA, headSHA, documentModes[0].cmds, false)
+			outside := t.TempDir()
+			file := filepath.Join(outside, "a.md")
+			if err := os.WriteFile(file, []byte(kept), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(dir, tc.path)
+			if err := os.RemoveAll(path); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(filepath.Join(outside, tc.target), path); err != nil {
+				t.Fatal(err)
+			}
+
+			err := documentPostPass(sctx, headSHA, nil)
+
+			if (err != nil) != tc.refused {
+				t.Errorf("documentPostPass error = %v, want one: %v", err, tc.refused)
+			}
+			if got, err := os.ReadFile(file); err != nil || string(got) != kept {
+				t.Errorf("file outside the worktree = %q, %v; want %q", got, err, kept)
 			}
 		})
 	}

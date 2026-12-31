@@ -30,7 +30,7 @@ func TestCopyDirContents_PreservesGitRepo(t *testing.T) {
 	template, _, wantHead := stepstest.GitRepoTemplate(t)
 
 	dir := t.TempDir()
-	if err := copyDirContents(template, dir); err != nil {
+	if err := copyDirContents(filesystem{}, template, dir); err != nil {
 		t.Fatal(err)
 	}
 

@@ -327,3 +327,51 @@ func TestForDir_ReturnsTheResolversError(t *testing.T) {
 		t.Fatalf("err = %v, want the resolver's", err)
 	}
 }
+
+func TestForDir_APathThatChangesStillAnswersWithTheRunOrNothingStarts(t *testing.T) {
+	root := t.TempDir()
+	worktree, outside := filepath.Join(root, "run"), filepath.Join(root, "outside")
+	below := filepath.Join(worktree, "sub")
+	for _, dir := range []string{below, outside} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	spare, held := filepath.Join(root, "spare"), filepath.Join(root, "held")
+	if err := os.Symlink(outside, spare); err != nil {
+		t.Fatal(err)
+	}
+	run := Run{Dir: worktree, Path: "/launch"}
+	SetResolver(func(string) (Run, bool, error) { return Run{}, false, nil })
+	t.Cleanup(func() { SetResolver(nil) })
+	ctx := WithRun(context.Background(), run)
+
+	stop, stopped := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(stopped)
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			for _, move := range [][2]string{{below, held}, {spare, below}, {below, spare}, {held, below}} {
+				if err := os.Rename(move[0], move[1]); err != nil {
+					t.Error(err)
+					return
+				}
+			}
+		}
+	}()
+	defer func() {
+		close(stop)
+		<-stopped
+	}()
+
+	for range 5000 {
+		got, ok, err := ForDir(ctx, below)
+		if !errors.Is(err, ErrNotStarted) && (err != nil || !ok || got != run) {
+			t.Fatalf("ForDir(%q) = %v, %v, %v; want the run or ErrNotStarted", below, got, ok, err)
+		}
+	}
+}

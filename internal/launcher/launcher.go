@@ -52,8 +52,9 @@ func SetResolver(resolve func(dir string) (Run, bool, error)) {
 
 // ForDir returns the run whose Dir is dir or above it: the context's, else the
 // resolver's. An empty dir is no run's, whichever directory the process is in.
-// An error is ErrNotStarted: dir's launcher is not known, or dir Leaves the
-// context's run, which has a launcher.
+// An error is ErrNotStarted: dir's launcher is not known, or dir is written at
+// or below the context's run, which has a launcher, and was not found to
+// resolve inside it.
 func ForDir(ctx context.Context, dir string) (Run, bool, error) {
 	if dir == "" {
 		return Run{}, false, nil
@@ -62,7 +63,9 @@ func ForDir(ctx context.Context, dir string) (Run, bool, error) {
 		if within(dir, run.Dir) {
 			return run, true, nil
 		}
-		if run.Path != "" && Leaves(dir, run.Dir) {
+		// dir is resolved once: asking Leaves here would look again, and the
+		// path may answer differently the second time.
+		if _, written := WrittenBelow(dir, run.Dir); written && run.Path != "" {
 			return Run{}, false, unresolvedError{LeavesError(dir, run.Dir)}
 		}
 	}
