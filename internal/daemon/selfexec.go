@@ -659,6 +659,24 @@ type daemonInstance struct {
 	startedAt time.Time
 }
 
+// RecordedDaemonPID is the PID in p's PID file, or 0 unless that process
+// started when the record says. It asks the daemon nothing, so it also serves
+// while the daemon does not answer.
+func RecordedDaemonPID(p *paths.Paths) int {
+	record, err := readDaemonPIDFile(p.PIDFile())
+	if err != nil || record.PID <= 0 || record.StartedAt.IsZero() {
+		return 0
+	}
+	startedAt, err := daemonProcessStartTime(record.PID)
+	if err != nil {
+		return 0
+	}
+	if matches, err := daemonPIDRecordMatchesProcess(p, record, startedAt); err != nil || !matches {
+		return 0
+	}
+	return record.PID
+}
+
 // captureRunningDaemon best-effort identifies the live daemon process for this
 // root from the PID file, validated against the process's real start time so a
 // recycled PID cannot be mistaken for the daemon. It must be called before a

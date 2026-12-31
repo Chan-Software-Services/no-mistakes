@@ -16,7 +16,7 @@ import (
 
 // serveSilentDaemon holds p's socket like a stuck daemon: it takes each
 // connection and, of the health checks, answers only the first healthReplies.
-// It answers every gate-context request.
+// It answers every gate-context request and no shutdown request.
 func serveSilentDaemon(t *testing.T, p *paths.Paths, healthReplies int32) {
 	t.Helper()
 	release := make(chan struct{})
@@ -30,6 +30,10 @@ func serveSilentDaemon(t *testing.T, p *paths.Paths, healthReplies int32) {
 	})
 	srv.Handle(ipc.MethodGateContext, func(context.Context, json.RawMessage) (interface{}, error) {
 		return &ipc.GateContextResult{}, nil
+	})
+	srv.Handle(ipc.MethodShutdown, func(context.Context, json.RawMessage) (interface{}, error) {
+		<-release
+		return &ipc.ShutdownResult{OK: true}, nil
 	})
 	if err := srv.Listen(p.Socket()); err != nil {
 		t.Fatal(err)

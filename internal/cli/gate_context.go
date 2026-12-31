@@ -101,10 +101,13 @@ func classifyGateControlCaller(ctx context.Context, repairs bool) (gatecontext.R
 	// command, makes IsRunning return an error together with alive=false. There
 	// is no authenticated peer to query in that state; continue with canonical
 	// read-only topology so lifecycle repair commands keep working.
-
-	// No answering daemon means there is no step ancestry to ask about, so only
-	// the caller's Git topology is classified.
 	req := gatecontext.Request{CWD: cwd, MarkerPresent: marker}
+	if ipc.IsUnanswered(runningErr) {
+		// A silent daemon is still alive, and these commands can end it, so the
+		// ancestry walk it cannot be asked for is made here from our own PID.
+		req.PeerPID = os.Getpid()
+		req.DaemonPID = daemon.RecordedDaemonPID(p)
+	}
 	result, err := inspectRegisteredGates(ctx, p, req)
 	if err != nil && repairs {
 		// A database that cannot be read must not block the way out of a broken
