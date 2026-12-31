@@ -19,6 +19,15 @@ import (
 // RefusedExitCode is the status a launcher exits with when it started nothing.
 const RefusedExitCode = 125
 
+// ErrNotStarted is matched by an error that says a program did not start: the
+// launcher started nothing, or which launcher applies is not known.
+var ErrNotStarted = errors.New("not started")
+
+type unresolvedError struct{ error }
+
+func (e unresolvedError) Unwrap() error        { return e.error }
+func (e unresolvedError) Is(target error) bool { return target == ErrNotStarted }
+
 // Run is a run's worktree and the launcher for programs started in it.
 // An empty Path means programs start directly.
 type Run struct{ Dir, Path string }
@@ -41,13 +50,21 @@ func SetResolver(resolve func(dir string) (Run, bool, error)) {
 }
 
 // ForDir returns the run whose Dir is dir or above it: the context's, else the
-// resolver's. An error means dir is a run's but its launcher is not known.
+// resolver's. An empty dir is no run's, whichever directory the process is in.
+// An error is ErrNotStarted: dir's launcher is not known.
 func ForDir(ctx context.Context, dir string) (Run, bool, error) {
+	if dir == "" {
+		return Run{}, false, nil
+	}
 	if run, ok := ctx.Value(runKey{}).(Run); ok && within(dir, run.Dir) {
 		return run, true, nil
 	}
 	if resolve := fallback.Load(); resolve != nil && *resolve != nil {
-		return (*resolve)(dir)
+		run, inRun, err := (*resolve)(dir)
+		if err != nil {
+			return Run{}, false, unresolvedError{err}
+		}
+		return run, inRun, nil
 	}
 	return Run{}, false, nil
 }
@@ -91,6 +108,9 @@ type RefusedError struct {
 func (e *RefusedError) Error() string {
 	return fmt.Sprintf("command_launcher %q in the machine's global config did not start %q: %s", e.Launcher, e.Program, e.Reason)
 }
+
+// Is makes a refusal an ErrNotStarted.
+func (e *RefusedError) Is(target error) bool { return target == ErrNotStarted }
 
 // Wrap makes cmd start through the launcher, without logins. No-op without a
 // Path. A launcher that is not an executable file is a *RefusedError.

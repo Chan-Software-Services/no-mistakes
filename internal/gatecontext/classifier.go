@@ -13,6 +13,7 @@ import (
 	"github.com/kunchenguid/no-mistakes/internal/agent"
 	"github.com/kunchenguid/no-mistakes/internal/db"
 	"github.com/kunchenguid/no-mistakes/internal/git"
+	"github.com/kunchenguid/no-mistakes/internal/launcher"
 	"github.com/kunchenguid/no-mistakes/internal/paths"
 	"github.com/kunchenguid/no-mistakes/internal/types"
 	"github.com/kunchenguid/no-mistakes/internal/worktrees"
@@ -84,7 +85,10 @@ func (i Inspector) Inspect(ctx context.Context, req Request) (Result, error) {
 	var managedRepoID string
 	var worktreeRoot string
 	if !req.SkipManagedGit && strings.TrimSpace(req.CWD) != "" {
-		commonDir, top, ok := gitIdentity(ctx, req.CWD)
+		commonDir, top, ok, err := gitIdentity(ctx, req.CWD)
+		if err != nil {
+			return result, fmt.Errorf("gate execution context: %w", err)
+		}
 		if ok {
 			worktreeRoot = top
 			id, managed, err := i.registeredManagedCommonDir(commonDir)
@@ -234,16 +238,21 @@ func (i Inspector) registeredManagedCommonDir(commonDir string) (string, bool, e
 	return repo.ID, true, nil
 }
 
-func gitIdentity(ctx context.Context, cwd string) (commonDir, top string, ok bool) {
+// gitIdentity reports the repository cwd is in. ok is false when git finds none
+// to report; an error says git did not start, so nothing is known about cwd.
+func gitIdentity(ctx context.Context, cwd string) (commonDir, top string, ok bool, err error) {
 	common, err := git.Run(ctx, cwd, "rev-parse", "--path-format=absolute", "--git-common-dir")
-	if err != nil {
-		return "", "", false
+	var root string
+	if err == nil {
+		root, err = git.Run(ctx, cwd, "rev-parse", "--show-toplevel")
 	}
-	root, err := git.Run(ctx, cwd, "rev-parse", "--show-toplevel")
-	if err != nil {
-		return "", "", false
+	if errors.Is(err, launcher.ErrNotStarted) {
+		return "", "", false, err
 	}
-	return strings.TrimSpace(common), strings.TrimSpace(root), true
+	if err != nil {
+		return "", "", false, nil
+	}
+	return strings.TrimSpace(common), strings.TrimSpace(root), true, nil
 }
 
 func ancestry(pid int, parent func(int) (int, error)) (map[int]bool, error) {

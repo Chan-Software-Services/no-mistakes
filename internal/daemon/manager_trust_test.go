@@ -153,7 +153,8 @@ func TestLoadTrustedRepoConfig_FailClosedOnFetchFailure(t *testing.T) {
 	gitCmd(t, src, "remote", "add", "origin", bare)
 	gitCmd(t, src, "push", "origin", "HEAD:refs/heads/main")
 
-	// A previous successful fetch left origin/main present in the gate — this is the stale ref the old code read after a fetch failure.
+	// A previous successful fetch left origin/main present in the gate.
+	// This is the stale ref the old code read after a fetch failure.
 	if err := git.FetchRemoteBranch(ctx, bare, "origin", "main"); err != nil {
 		t.Fatalf("prime origin/main: %v", err)
 	}

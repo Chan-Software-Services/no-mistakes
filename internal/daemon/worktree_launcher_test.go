@@ -13,6 +13,7 @@ import (
 
 	"github.com/kunchenguid/no-mistakes/internal/custody"
 	"github.com/kunchenguid/no-mistakes/internal/db"
+	"github.com/kunchenguid/no-mistakes/internal/gatecontext"
 	"github.com/kunchenguid/no-mistakes/internal/git"
 	"github.com/kunchenguid/no-mistakes/internal/ipc"
 	"github.com/kunchenguid/no-mistakes/internal/launcher"
@@ -396,4 +397,72 @@ func TestTheLastHeadIsKeptWithoutTheLauncher(t *testing.T) {
 
 		assertRecoveryRef(t, p, repo.ID, run.ID, commit)
 	})
+}
+
+// Git that names its file and no directory is no run's, wherever the daemon's
+// own directory is.
+func TestGitWithNoDirectoryStartsWithoutTheLauncher(t *testing.T) {
+	p, d := newTestDaemonHome(t)
+	repo, head := setupTestGitRepo(t, p, d, "repo1")
+	other, _ := setupTestGitRepo(t, p, d, "repo2")
+	_, wt := addRunWorktree(t, p, d, repo.ID, head, "", types.RunRunning)
+	path, records := standInLauncher(t)
+	setCommandLauncher(t, p, path)
+	ctx := context.Background()
+	reftable := git.ReftableSupported(ctx)
+	useRunWorktreeResolver(t, p, d)
+	t.Chdir(wt)
+
+	check := func(repoID string) {
+		t.Helper()
+		if _, err := git.ForgeDir(ctx, p.RepoDir(repoID)); err != nil {
+			t.Fatal(err)
+		}
+		if got := git.ReftableSupported(ctx); got != reftable {
+			t.Errorf("ReftableSupported = %v in a run's worktree, want %v", got, reftable)
+		}
+		if got := records(); len(got) != 0 {
+			t.Errorf("git with no directory started through the launcher: %q", got)
+		}
+	}
+	check(repo.ID)
+	breakGlobalConfig(t, p)
+	check(other.ID)
+}
+
+func TestClassificationReportsGitThatDidNotStart(t *testing.T) {
+	for name, stop := range map[string]func(t *testing.T, p *paths.Paths){
+		"the launcher is missing": func(t *testing.T, p *paths.Paths) {
+			setCommandLauncher(t, p, filepath.Join(t.TempDir(), "gone"))
+		},
+		"the launcher starts nothing": func(t *testing.T, p *paths.Paths) {
+			path := filepath.Join(t.TempDir(), "launcher")
+			if err := os.WriteFile(path, []byte("#!/bin/sh\nexit 125\n"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			setCommandLauncher(t, p, path)
+		},
+		"the global config cannot be read": breakGlobalConfig,
+	} {
+		t.Run(name, func(t *testing.T) {
+			p, d := newTestDaemonHome(t)
+			repo, head := setupTestGitRepo(t, p, d, "repo1")
+			_, wt := addRunWorktree(t, p, d, repo.ID, head, "", types.RunRunning)
+			stop(t, p)
+			useRunWorktreeResolver(t, p, d)
+			inspector := gatecontext.Inspector{DB: d, Paths: p}
+			ctx := context.Background()
+
+			result, err := inspector.Inspect(ctx, gatecontext.Request{CWD: wt})
+			if err == nil && !result.Nested {
+				t.Errorf("a run's worktree classified as %+v with no error", result)
+			}
+			for _, dir := range []string{repo.WorkingPath, t.TempDir()} {
+				result, err := inspector.Inspect(ctx, gatecontext.Request{CWD: dir})
+				if err != nil || result.Nested || result.ManagedGit {
+					t.Errorf("%s classified as %+v, %v", dir, result, err)
+				}
+			}
+		})
+	}
 }

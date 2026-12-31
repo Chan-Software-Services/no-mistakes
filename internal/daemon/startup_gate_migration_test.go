@@ -3,6 +3,8 @@ package daemon
 import (
 	"bytes"
 	"context"
+	"errors"
+	"io/fs"
 	"log/slog"
 	"os"
 	"os/exec"
@@ -406,6 +408,42 @@ func TestStartupLeavesNothingBesideTheGates(t *testing.T) {
 		t.Errorf("startup log lacks %q:\n%s", want, log)
 	}
 	assertOnlyGates(t, p, "free-gate.git")
+}
+
+// A process that is killed while it makes the forge repository, or writes its
+// config, leaves files that no later call reads.
+func TestStartupRemovesWhatAKilledForgeDirCallLeft(t *testing.T) {
+	p, d := newTestDaemonHome(t)
+	setupTestGitRepo(t, p, d, "gate")
+	gate := p.RepoDir("gate")
+	dir, err := git.ForgeDir(context.Background(), gate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leftovers := []string{
+		filepath.Join(gate, "no-mistakes-forge-123", ".git", "config"),
+		filepath.Join(dir, ".git", "config-123"),
+		filepath.Join(dir, ".git", "config-123.lock"),
+	}
+	for _, path := range leftovers {
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	startupRecovery(t, p, d)
+
+	for _, path := range append(leftovers, filepath.Join(gate, "no-mistakes-forge-123")) {
+		if _, err := os.Lstat(path); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("%s is still there: %v", path, err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(dir, ".git", "config")); err != nil {
+		t.Errorf("the forge repository lost its config: %v", err)
+	}
 }
 
 func TestConvertRefsOnAnOlderGit(t *testing.T) {

@@ -436,6 +436,22 @@ func TestWorktreeAddOnAReftableGate(t *testing.T) {
 	}
 }
 
+// A stand-in answers with the name of a format that is neither files nor
+// reftable.
+func TestWorktreeAddFallsBackToGitOnAnotherRefFormat(t *testing.T) {
+	f := newBareWorktreeAddFixture(t, refFormatFiles, nil)
+	standInGit(t, `case "$*" in *"config --get extensions.refstorage") echo another; exit 0 ;; esac`)
+
+	wt := filepath.Join(t.TempDir(), "run-1")
+	if err := WorktreeAdd(f.ctx, f.repo, wt, f.sha); err != nil {
+		t.Fatal(err)
+	}
+	assertUsableDetachedWorktree(t, f, wt)
+	if names := f.entries(t, newWorktreeStaging); names != nil {
+		t.Fatalf("%s/ is there (%v): the add did not fall back to git's own", newWorktreeStaging, names)
+	}
+}
+
 // Runs on one gate add, commit in, fetch beside and remove their worktrees at
 // the same time, over the one ref stack a reftable gate shares between them.
 func TestConcurrentRunsShareAReftableGate(t *testing.T) {

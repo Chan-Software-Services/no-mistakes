@@ -149,12 +149,13 @@ func runInDirWithEnvAndInputRaw(ctx context.Context, dir string, extraEnv []stri
 
 // RefuseRemoteInWorktree refuses a git command that reaches a remote, for a
 // run's worktree. Git there has no login, so such a command runs in the gate
-// repository. The subcommand is the first word that is no option, after the
-// values of -c and -C.
+// repository. The subcommand is the first word that is neither an option nor
+// the value of one.
 func RefuseRemoteInWorktree(args []string) error {
 	for i := 0; i < len(args); i++ {
 		switch arg := args[i]; {
-		case arg == "-c" || arg == "-C":
+		case arg == "-c" || arg == "-C" || arg == "--git-dir" || arg == "--work-tree" || arg == "--namespace" ||
+			arg == "--config-env" || arg == "--attr-source" || arg == "--shallow-file" || arg == "--super-prefix":
 			i++
 		case strings.HasPrefix(arg, "-"):
 		case arg == "fetch" || arg == "pull" || arg == "push" || arg == "ls-remote" || arg == "clone":
@@ -253,6 +254,16 @@ func InitBare(ctx context.Context, path string) error {
 // gives up the ref lock of a repository that was already there (ShareGateRefs),
 // so what configure writes is not lost to a copy of the repository made before.
 func InitBareWith(ctx context.Context, path string, configure func() error) error {
+	return initBareWith(ctx, path, refFormatReftable, configure)
+}
+
+// InitBareOnFiles is InitBare for a bare repository that is no gate: a new one
+// keeps its refs as files.
+func InitBareOnFiles(ctx context.Context, path string) error {
+	return initBareWith(ctx, path, refFormatFiles, nil)
+}
+
+func initBareWith(ctx context.Context, path, newFormat string, configure func() error) error {
 	if info, err := os.Stat(path); err == nil && info.IsDir() {
 		unlock, err := ShareGateRefs(ctx, path)
 		if err != nil {
@@ -263,7 +274,7 @@ func InitBareWith(ctx context.Context, path string, configure func() error) erro
 			return fmt.Errorf("repair the ref format: %w", err)
 		}
 	}
-	if err := initBare(ctx, path); err != nil {
+	if err := initBare(ctx, path, newFormat); err != nil {
 		return err
 	}
 	if configure != nil {
@@ -273,8 +284,8 @@ func InitBareWith(ctx context.Context, path string, configure func() error) erro
 }
 
 // initBare runs `git init --bare` on path, naming the ref format.
-func initBare(ctx context.Context, path string) error {
-	option, err := initRefFormatOption(ctx, path)
+func initBare(ctx context.Context, path, newFormat string) error {
+	option, err := initRefFormatOption(ctx, path, newFormat)
 	if err != nil {
 		return err
 	}

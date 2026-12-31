@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 )
 
 // forgeDirName names, in a gate, the repository that provider CLIs start in. It
@@ -42,6 +43,28 @@ func ForgeDir(ctx context.Context, gateDir string) (string, error) {
 		}
 	}
 	return dir, nil
+}
+
+// SweepForgeDir removes what a process that was killed in ForgeDir has left in
+// gateDir: a repository that was still being made, and a config that was still
+// being written. No call of ForgeDir for gateDir may run at the same time.
+func SweepForgeDir(gateDir string) error {
+	var errs []error
+	for _, left := range []struct{ dir, prefix string }{
+		{gateDir, forgeDirName + "-"},
+		{filepath.Join(gateDir, forgeDirName, ".git"), "config-"},
+	} {
+		entries, err := os.ReadDir(left.dir)
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			errs = append(errs, err)
+		}
+		for _, entry := range entries {
+			if strings.HasPrefix(entry.Name(), left.prefix) {
+				errs = append(errs, os.RemoveAll(filepath.Join(left.dir, entry.Name())))
+			}
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // makeForgeDir builds the repository under another name and renames it to dir,

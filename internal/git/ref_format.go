@@ -23,34 +23,37 @@ const (
 )
 
 // initRefFormatOption is the `git init` option that names a bare repository's
-// ref format, "" for a git that does not know it (before 2.44, or a version
-// that cannot be read). A repository that exists keeps its own format, since
-// `git init` over it with no option drops extensions.refstorage and with the
-// other format fails; a new one is reftable where ReftableSupported says so.
-func initRefFormatOption(ctx context.Context, bareDir string) (string, error) {
+// ref format. A repository that exists keeps its own format, since `git init`
+// over it with no option drops extensions.refstorage and with the other format
+// fails. A reftable one is named as such whatever `git version` answers, since a
+// git that does not know the option cannot open it either. Every other one gets
+// no option from a git that does not know it (before 2.44, or a version that
+// cannot be read), and a new one is reftable where newFormat asks for it and
+// ReftableSupported says so.
+func initRefFormatOption(ctx context.Context, bareDir, newFormat string) (string, error) {
+	config := filepath.Join(bareDir, "config")
+	exists, stored := true, ""
+	switch _, err := os.Stat(config); {
+	case errors.Is(err, fs.ErrNotExist):
+		exists = false
+	case err != nil:
+		return "", fmt.Errorf("read the gate's ref format: %w", err)
+	default:
+		if stored, err = configFileValue(ctx, config, refStorageKey); err != nil {
+			return "", fmt.Errorf("read the gate's ref format: %w", err)
+		}
+	}
+	if stored == refFormatReftable {
+		return "--ref-format=" + refFormatReftable, nil
+	}
 	version := gitVersion(ctx)
 	if !gitVersionAtLeast(version, 2, 44) {
 		return "", nil
 	}
-	format := refFormatFiles
-	config := filepath.Join(bareDir, "config")
-	switch _, err := os.Stat(config); {
-	case errors.Is(err, fs.ErrNotExist):
-		if reftableSupported(runtime.GOOS, version) {
-			format = refFormatReftable
-		}
-	case err != nil:
-		return "", fmt.Errorf("read the gate's ref format: %w", err)
-	default:
-		stored, err := configFileValue(ctx, config, refStorageKey)
-		if err != nil {
-			return "", fmt.Errorf("read the gate's ref format: %w", err)
-		}
-		if stored == refFormatReftable {
-			format = refFormatReftable
-		}
+	if !exists && newFormat == refFormatReftable && reftableSupported(runtime.GOOS, version) {
+		return "--ref-format=" + refFormatReftable, nil
 	}
-	return "--ref-format=" + format, nil
+	return "--ref-format=" + refFormatFiles, nil
 }
 
 const refStorageKey = "extensions.refstorage"
@@ -654,14 +657,16 @@ var renameGate = os.Rename
 func RemoveGate(bareDir string) error {
 	aside, err := makeConversionDir(bareDir)
 	if err == nil {
-		// Rename refuses a directory that exists, so only the name is kept.
-		err = os.Remove(aside)
+		// Rename refuses a directory that exists, so only the name is kept. A
+		// sweep may have deleted it already.
+		if err = os.Remove(aside); errors.Is(err, fs.ErrNotExist) {
+			err = nil
+		}
 	}
 	if err == nil {
-		err = renameGate(bareDir, aside)
-	}
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil
+		if err = renameGate(bareDir, aside); errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
 	}
 	if err != nil {
 		// Windows refuses to rename a directory that a program has open.

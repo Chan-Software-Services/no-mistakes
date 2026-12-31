@@ -69,7 +69,8 @@ metadata:
 
 - A gate is made and re-initialized only through `git.InitBare` or `git.InitBareWith`, never a `git init` of its own.
   A new gate is reftable on Git 2.48 or newer outside Windows (`ReftableSupported`), and an existing one keeps its format.
-  The format is named (`--ref-format`) on git 2.44 or newer, since a `git init` naming none lets a default decide: it drops `extensions.refstorage` from a reftable gate, which then shows no refs.
+  A bare repository that is no gate is made with `git.InitBareOnFiles`, which leaves a new one on files.
+  The format is named (`--ref-format`) on git 2.44 or newer, and on a reftable repository whatever `git version` answers, since a `git init` naming none lets a default decide: it drops `extensions.refstorage` from a reftable gate, which then shows no refs.
   `GIT_REFERENCE_BACKEND` comes before the option, so that `git init` runs without it.
 - `RepairRefFormat` restores such a gate, as an older no-mistakes leaves it; a sound gate costs it no git process.
 - `<gate>/no-mistakes-refs.lock` keeps those who write a gate's refs without the daemon (`ShareGateRefs`) apart from a rewrite of the gate (`LockGateRefs`).

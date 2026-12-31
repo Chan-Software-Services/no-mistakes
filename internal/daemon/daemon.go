@@ -420,6 +420,12 @@ func recoverOnStartup(d *db.DB, p *paths.Paths, mgr *RunManager, layout *worktre
 		"rejected", gateStats.Rejected,
 		"failed", gateStats.Failed,
 	)
+	// Before a run is resumed and before a conversion copies a gate.
+	for _, gate := range gateStats.Dirs {
+		if err := git.SweepForgeDir(gate); err != nil {
+			slog.Warn("remove what an earlier daemon left in a gate failed", "bare", gate, "error", err)
+		}
+	}
 
 	terminalPRStarted := time.Now()
 	terminalPRCount, err := d.ReconcileTerminalPRRuns()

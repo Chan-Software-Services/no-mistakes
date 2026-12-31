@@ -214,11 +214,19 @@ func TestRefuseRemoteInWorktreeReadsTheSubcommand(t *testing.T) {
 		{"log", "--grep", "push"},
 		{"-c", "push", "status"},
 		{"-C", "fetch", "status"},
+		{"--git-dir", "push", "status"},
 		{"config", "--get", "remote.origin.url"},
 		{},
 	} {
 		if err := RefuseRemoteInWorktree(args); err != nil {
 			t.Errorf("RefuseRemoteInWorktree(%q) = %v, want nil", args, err)
+		}
+	}
+	// An option whose value is a word of its own comes before the subcommand.
+	for _, option := range []string{"--git-dir", "--work-tree", "--namespace", "--config-env", "--attr-source", "--shallow-file", "--super-prefix"} {
+		args := []string{option, "x", "fetch"}
+		if err := RefuseRemoteInWorktree(args); err == nil {
+			t.Errorf("RefuseRemoteInWorktree(%q) = nil, want a refusal", args)
 		}
 	}
 }

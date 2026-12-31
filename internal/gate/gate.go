@@ -123,9 +123,9 @@ func InitWithFork(ctx context.Context, d *db.DB, p *paths.Paths, workDir, forkUR
 
 	// Redact embedded credentials for everything that is persisted, logged, or
 	// surfaced to the user. The bare gate keeps the full credentialled URL on
-	// its "origin" remote via provisionGate below so worktrees carved from it
-	// can still authenticate pushes; the push step resolves that credential
-	// from the worktree at run time instead of trusting the DB copy.
+	// its "origin" remote via provisionGate below. The push runs in the gate and
+	// reads the gate's "origin", so it can still authenticate although the DB
+	// copy is redacted.
 	redactedUpstreamURL := safeurl.Redact(upstreamURL)
 
 	id := repoID(absRoot)
@@ -146,6 +146,13 @@ func InitWithFork(ctx context.Context, d *db.DB, p *paths.Paths, workDir, forkUR
 				git.RemoveRemote(ctx, absRoot, RemoteName)
 			}
 			os.RemoveAll(bareDir)
+		}
+		// Nothing else clears a directory without a record that init cannot
+		// mend: eject needs the record.
+		var broken gateDirError
+		if existing == nil && statErr == nil && errors.As(err, &broken) {
+			err = fmt.Errorf("%w\n\n%s has no record, so init leaves it in place.\n"+
+				"If no other no-mistakes command is using it, delete %s and run init again.", err, bareDir, bareDir)
 		}
 		return nil, false, err
 	}
@@ -207,9 +214,9 @@ func provisionGate(ctx context.Context, bareDir, absRoot, upstreamURL, reposDir 
 	})
 	if err != nil {
 		if !configuring {
-			return fmt.Errorf("create bare repo: %w", err)
+			err = fmt.Errorf("create bare repo: %w", err)
 		}
-		return err
+		return gateDirError{err}
 	}
 
 	if err := ensureWorkingRemote(ctx, absRoot, bareDir, reposDir, refresh); err != nil {
@@ -218,6 +225,12 @@ func provisionGate(ctx context.Context, bareDir, absRoot, upstreamURL, reposDir 
 
 	return nil
 }
+
+// gateDirError is a failure to set up the bare repo itself, not the working
+// repository's remote to it.
+type gateDirError struct{ error }
+
+func (e gateDirError) Unwrap() error { return e.error }
 
 // configureGate applies the gate's own settings to the bare repo: push options,
 // hooks, hook-path isolation, and the origin remote.

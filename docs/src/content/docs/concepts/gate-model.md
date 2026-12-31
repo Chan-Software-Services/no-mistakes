@@ -176,7 +176,7 @@ With [`command_launcher`](/no-mistakes/reference/global-config/#command_launcher
 ## Changes that need no setting
 
 No setting turns these off.
-Points 1 to 3 and 5 hold wherever a gate keeps its refs as reftable, 4, 8 and 9 come with converting a gate that had them as files, and 6 and 7 hold on every gate.
+Points 1 to 3 and 5 hold wherever a gate keeps its refs as reftable, 4, 8, 9 and 11 come with converting a gate that had them as files, and 6, 7 and 10 hold on every gate.
 
 1. A program that opens the repository by itself or by a library, instead of running `git`, works only if it knows reftable, whether it is a project's own tool, a real agent in a run's worktree, or a client that fetches from the gate or pushes to it by its path.
 2. A Git older than 2.45 cannot read a reftable gate and stops with an error about the repository extension `refstorage`, which can meet a client whose own older Git serves its push or fetch by the gate's path, or a project command that brings its own Git, since No-mistakes checks only the Git it runs itself.
@@ -187,6 +187,8 @@ Points 1 to 3 and 5 hold wherever a gate keeps its refs as reftable, 4, 8 and 9 
 7. A run's `fetch`, `push` and `ls-remote` start in the gate, no longer in the run's worktree, as does the local Git that belongs to them (reading the trusted config, building the evidence branch, and reading and keeping a run's last head), and those fetches write no `FETCH_HEAD`.
 8. `init`, `sync` and the reconciliation of a stale branch wait 30 seconds at most for a conversion under way, and then fail with `the gate's refs are in use by another no-mistakes process; try again`, leaving the gate and its `no-mistakes` remote as they were.
 9. A push to the gate that an earlier daemon admitted, and whose ref Git writes only while a new daemon's start converts the gate, [can exit 0 with its ref missing](/no-mistakes/concepts/daemon/#converting-gates-to-reftable) from the gate; the client is told that the pipeline was not notified, and pushing again works.
+10. When `init` fails to set up a gate that was already on disk without a database record, it no longer deletes that gate or the `no-mistakes` remote to it, and where it cannot mend the gate, its error names the directory to delete.
+11. An older no-mistakes binary takes no ref lock, so what its `init` or `sync` writes to a gate while a newer daemon converts it can be lost.
 
 ## Component overview
 

@@ -1279,3 +1279,52 @@ func TestInitFailureKeepsAGateItDidNotCreate(t *testing.T) {
 		t.Errorf("remote = %q (%v), want %q", remote, err, bareDir)
 	}
 }
+
+// A first init that was killed can leave a gate that no later one mends. The
+// error must say which directory is in the way and how to clear it.
+func TestInitNamesAGateItCannotMend(t *testing.T) {
+	for _, tc := range []struct{ name, file, content string }{
+		{"leftover config lock", "config.lock", ""},
+		{"broken config", "config", "[core\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			workDir := setupTestRepo(t)
+			p := paths.WithRoot(t.TempDir())
+			if err := p.EnsureDirs(); err != nil {
+				t.Fatalf("ensure dirs: %v", err)
+			}
+			d := openTestDB(t, p)
+			repo, _, err := Init(ctx, d, p, workDir)
+			if err != nil {
+				t.Fatalf("init: %v", err)
+			}
+			if err := d.DeleteRepo(repo.ID); err != nil {
+				t.Fatalf("delete the record: %v", err)
+			}
+			bareDir := p.RepoDir(repo.ID)
+			if err := os.WriteFile(filepath.Join(bareDir, tc.file), []byte(tc.content), 0o644); err != nil {
+				t.Fatal(err)
+			}
+
+			_, _, err = Init(ctx, d, p, workDir)
+			if err == nil {
+				t.Fatal("init mended the gate")
+			}
+			if want := "delete " + bareDir; !strings.Contains(err.Error(), want) {
+				t.Errorf("error does not say %q: %v", want, err)
+			}
+			if !fileExists(filepath.Join(bareDir, "HEAD")) {
+				t.Fatal("the gate is gone")
+			}
+
+			// What the error says to do clears it.
+			if err := os.RemoveAll(bareDir); err != nil {
+				t.Fatal(err)
+			}
+			if _, _, err := Init(ctx, d, p, workDir); err != nil {
+				t.Fatalf("init after the directory is deleted: %v", err)
+			}
+		})
+	}
+}

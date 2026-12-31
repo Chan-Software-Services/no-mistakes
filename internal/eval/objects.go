@@ -67,7 +67,9 @@ func (s *Store) poolDir(repoFingerprint string) string {
 // hardlink their objects, so this costs no meaningful disk or time - and the
 // pool fetches them from there by refspec, which is ordinary supported Git.
 func initializeObjectPool(ctx context.Context, pool string) error {
-	if err := git.InitBare(ctx, pool); err != nil {
+	// On files: an older no-mistakes over the same pool runs a plain `git init`,
+	// which would hide the pins of a reftable one.
+	if err := git.InitBareOnFiles(ctx, pool); err != nil {
 		return fmt.Errorf("create eval object pool: %w", err)
 	}
 	// Case refs intentionally carry both the case ID and a descriptive commit

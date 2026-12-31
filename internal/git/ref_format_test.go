@@ -224,6 +224,46 @@ func TestInitBareOnAnOlderGit(t *testing.T) {
 	}
 }
 
+// A reftable repository's own config decides its format: an init that named
+// none would drop extensions.refstorage and hide every ref.
+func TestInitBareKeepsReftableWhateverGitVersionSays(t *testing.T) {
+	skipWithoutReftable(t)
+
+	for _, tc := range []struct{ name, versionAnswer string }{
+		{name: "git version fails", versionAnswer: "exit 1"},
+		{name: "git version unreadable", versionAnswer: "echo 'git version unknown'; exit 0"},
+		{name: "git version old", versionAnswer: "echo 'git version 2.43.7'; exit 0"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			bare := filepath.Join(t.TempDir(), "gate.git")
+			initGateOfFormat(t, bare, refFormatReftable)
+			sha := pushMain(t, bare)
+
+			record := filepath.Join(t.TempDir(), "init-args")
+			standInGit(t, fmt.Sprintf(`[ "$1" = version ] && { %s; }
+[ "$1" = init ] && echo "$@" > '%s'`, tc.versionAnswer, record))
+			if err := InitBare(ctx, bare); err != nil {
+				t.Fatal(err)
+			}
+
+			args, err := os.ReadFile(record)
+			if err != nil {
+				t.Fatalf("InitBare ran no `git init`: %v", err)
+			}
+			if !strings.Contains(string(args), "--ref-format=reftable") {
+				t.Fatalf("`git init` = %q, want --ref-format=reftable", args)
+			}
+			if got := refFormat(t, bare); got != refFormatReftable {
+				t.Fatalf("ref format = %q, want %s", got, refFormatReftable)
+			}
+			if got := run(t, bare, "git", "--git-dir=.", "rev-parse", "refs/heads/main"); got != sha {
+				t.Fatalf("refs/heads/main = %s, want %s", got, sha)
+			}
+		})
+	}
+}
+
 // holdGateRefsEnv names the gate whose ref lock TestHoldGateRefs takes and
 // keeps until it is killed.
 const holdGateRefsEnv = "NM_TEST_HOLD_GATE_REFS"
@@ -1057,6 +1097,46 @@ func TestRemoveGateAtEachStepOfAConversion(t *testing.T) {
 			t.Fatal(err)
 		}
 	})
+}
+
+// A sweep deletes any directory that has the name a removal moves a gate to,
+// the empty one that only holds the name included.
+func TestRemoveGateWhileASweepRuns(t *testing.T) {
+	reposDir := t.TempDir()
+	sync := syncDir
+	syncDir = func(string) error { return nil }
+	t.Cleanup(func() { syncDir = sync })
+
+	stop, swept := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(swept)
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+				// A sweep that meets a removal half done may fail.
+				_ = SweepRefConversions(reposDir)
+			}
+		}
+	}()
+	defer func() {
+		close(stop)
+		<-swept
+	}()
+
+	for i := range 1000 {
+		gate := filepath.Join(reposDir, fmt.Sprintf("%d.git", i))
+		if err := os.Mkdir(gate, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := RemoveGate(gate); err != nil {
+			t.Fatalf("remove gate %d: %v", i, err)
+		}
+		if _, err := os.Lstat(gate); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("gate %d is still at its path after its removal: %v", i, err)
+		}
+	}
 }
 
 func TestTheRefLockHoldsAcrossTheExchange(t *testing.T) {
