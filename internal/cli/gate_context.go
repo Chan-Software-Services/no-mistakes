@@ -103,8 +103,9 @@ func classifyGateControlCaller(ctx context.Context, repairs bool) (gatecontext.R
 	// read-only topology so lifecycle repair commands keep working.
 	req := gatecontext.Request{CWD: cwd, MarkerPresent: marker}
 	if ipc.IsUnanswered(runningErr) {
-		// A silent daemon is still alive, and these commands can end it, so the
-		// ancestry walk it cannot be asked for is made here from our own PID.
+		// A silent daemon may still be alive, and `daemon stop`, `daemon
+		// restart` and `update` can end it, so the ancestry walk it cannot be
+		// asked for is made here from our own PID.
 		req.PeerPID = os.Getpid()
 		req.DaemonPID = daemon.RecordedDaemonPID(p)
 	}
