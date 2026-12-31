@@ -102,8 +102,8 @@ func openAxiEnvWithOptions(opts axiEnvOptions) (*axiEnv, error) {
 	globalCfg, err := config.LoadGlobal(p.ConfigFile())
 	if err != nil {
 		if opts.deferGlobalConfigErrorForRunningDaemon {
-			alive, _ := daemon.IsRunning(p)
-			if !alive {
+			alive, healthErr := daemon.IsRunning(p)
+			if !alive && !ipc.IsUnanswered(healthErr) {
 				d.Close()
 				return nil, err
 			}
@@ -165,10 +165,7 @@ func runAxiHome(cmd *cobra.Command) error {
 	}
 	defer env.close()
 
-	daemonState := "stopped"
-	if alive, _ := daemon.IsRunning(env.p); alive {
-		daemonState = "running"
-	}
+	state := daemonState(env.p)
 	branch, _ := currentBranchForRunResolve(cmd.Context())
 	branchDisplay := branch
 	if branchDisplay == "" {
@@ -180,7 +177,7 @@ func runAxiHome(cmd *cobra.Command) error {
 		{Key: "description", Value: skill.Description},
 		{Key: "repo", Value: env.repo.WorkingPath},
 		{Key: "current_branch", Value: branchDisplay},
-		{Key: "daemon", Value: daemonState},
+		{Key: "daemon", Value: state},
 	}
 
 	var currentActive *db.Run

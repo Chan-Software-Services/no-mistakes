@@ -117,7 +117,7 @@ func (s *ipcRunStateSource) probeHealth(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	timeout, err := boundByDeadline(ctx, ipc.DefaultDialTimeout)
+	timeout, err := boundByDeadline(ctx, ipc.HealthTimeout())
 	if err != nil {
 		return err
 	}

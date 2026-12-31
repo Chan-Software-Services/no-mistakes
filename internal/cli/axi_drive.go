@@ -1615,7 +1615,12 @@ func runAxiAbortByRunID(cmd *cobra.Command, runID string) error {
 		return emitError(cmd, 1, fmt.Sprintf("create directories: %v", err))
 	}
 
-	if alive, _ := daemon.IsRunning(p); !alive {
+	alive, healthErr := daemon.IsRunning(p)
+	if ipc.IsUnanswered(healthErr) {
+		// The daemon may still own the run, so the database is not final truth.
+		return emitError(cmd, 1, fmt.Sprintf("abort run: %v", healthErr))
+	}
+	if !alive {
 		return resolveDaemonDownAbortTruth(cmd, p, runID)
 	}
 

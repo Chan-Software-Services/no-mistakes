@@ -5,7 +5,6 @@ import (
 	"time"
 
 	"github.com/kunchenguid/no-mistakes/internal/branchsync"
-	"github.com/kunchenguid/no-mistakes/internal/daemon"
 	"github.com/kunchenguid/no-mistakes/internal/safeurl"
 	"github.com/spf13/cobra"
 )
@@ -43,12 +42,15 @@ func newStatusCmd() *cobra.Command {
 			fmt.Fprintf(w, "  %s  %s\n", sDim.Render("  gate:"), p.RepoDir(repo.ID))
 
 			// Check daemon status.
-			alive, _ := daemon.IsRunning(p)
-			if alive {
-				fmt.Fprintf(w, "  %s  %s %s\n", sDim.Render("daemon:"), sGreen.Render("●"), "running")
-			} else {
-				fmt.Fprintf(w, "  %s  %s %s\n", sDim.Render("daemon:"), sDim.Render("○"), "stopped")
+			state := daemonState(p)
+			dot := sDim.Render("○")
+			switch state {
+			case daemonRunning:
+				dot = sGreen.Render("●")
+			case daemonNotAnswering:
+				dot = sYellow.Render("●")
 			}
+			fmt.Fprintf(w, "  %s  %s %s\n", sDim.Render("daemon:"), dot, state)
 
 			// Check for active run.
 			activeRun, err := d.GetActiveRun(repo.ID, "")

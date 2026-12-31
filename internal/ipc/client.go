@@ -108,11 +108,30 @@ type Client struct {
 }
 
 const (
-	// DefaultDialTimeout is the read deadline used for the daemon health check
-	// dial made by callers outside this package (see internal/daemon/selfexec.go).
-	DefaultDialTimeout = 250 * time.Millisecond
-	defaultCallTimeout = 30 * time.Second
+	// defaultHealthTimeout is how long a daemon that accepted the connection
+	// gets to reply. A process is known to be there by then, so the limit only
+	// has to end a wait on a daemon that will never answer.
+	defaultHealthTimeout = 10 * time.Second
+	defaultCallTimeout   = 30 * time.Second
 )
+
+// HealthTimeout bounds the reply to a daemon health or shutdown request. It
+// covers the reply alone: no socket, a socket nobody listens on, and a connect
+// that stalls all end at the dial. NM_TEST_DAEMON_HEALTH_TIMEOUT shortens it
+// for tests.
+func HealthTimeout() time.Duration {
+	if d, err := time.ParseDuration(os.Getenv("NM_TEST_DAEMON_HEALTH_TIMEOUT")); err == nil && d > 0 {
+		return d
+	}
+	return defaultHealthTimeout
+}
+
+// IsUnanswered reports whether err means a daemon may be there but did not
+// answer in time: either bounded wait, for the connect or for the reply, ran
+// out. Such a daemon must never be treated as one that is not running.
+func IsUnanswered(err error) bool {
+	return IsCallTimeout(err) || IsConnectTimeout(err)
+}
 
 // Dial connects to the IPC server at the given endpoint path.
 func Dial(socketPath string) (*Client, error) {

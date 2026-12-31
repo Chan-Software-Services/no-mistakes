@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kunchenguid/no-mistakes/internal/ipc"
 	"github.com/kunchenguid/no-mistakes/internal/paths"
 )
 
@@ -40,6 +41,40 @@ func TestEnsureDaemonUsesCurrentExecutableAllowsWindowsCaseDifferences(t *testin
 
 	if err := u.ensureDaemonUsesCurrentExecutable(); err != nil {
 		t.Fatalf("ensureDaemonUsesCurrentExecutable error = %v", err)
+	}
+}
+
+// A daemon that does not answer is still running, maybe from another binary, so
+// an update asks before it replaces it.
+func TestEnsureDaemonUsesCurrentExecutableAsksAboutAnUnansweringDaemon(t *testing.T) {
+	origDaemonIsRunning := daemonIsRunning
+	origDaemonExecutablePath := daemonExecutablePath
+	t.Cleanup(func() {
+		daemonIsRunning = origDaemonIsRunning
+		daemonExecutablePath = origDaemonExecutablePath
+	})
+
+	daemonIsRunning = func(*paths.Paths) (bool, error) {
+		return false, fmt.Errorf("check daemon: %w", &ipc.CallTimeoutError{Method: ipc.MethodHealth})
+	}
+	daemonExecutablePath = func(*paths.Paths) (string, error) {
+		return filepath.Join(t.TempDir(), "other", "no-mistakes"), nil
+	}
+
+	var asked strings.Builder
+	u := &updater{
+		executablePath: filepath.Join(t.TempDir(), "no-mistakes"),
+		paths:          paths.WithRoot(t.TempDir()),
+		stdin:          strings.NewReader("n\n"),
+		stderr:         &asked,
+	}
+
+	err := u.ensureDaemonUsesCurrentExecutable()
+	if err == nil || !strings.Contains(err.Error(), "daemon is running from") {
+		t.Fatalf("ensureDaemonUsesCurrentExecutable error = %v, want the declined takeover", err)
+	}
+	if !strings.Contains(asked.String(), "Replace the running daemon") {
+		t.Fatalf("update should ask before replacing the daemon, wrote %q", asked.String())
 	}
 }
 
