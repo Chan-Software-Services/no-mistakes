@@ -227,13 +227,16 @@ func (m *RunManager) loadRecoveredConfig(ctx context.Context, run *db.Run, repo 
 	if err != nil {
 		return nil, fmt.Errorf("load repo config: %w", err)
 	}
+	// The trusted default branch is fetched and read in the gate, which belongs
+	// to the daemon; workDir is the run's to work in.
+	gateDir := m.paths.RepoDir(repo.ID)
 	var trustedSHA string
 	if repo.DefaultBranch != "" {
 		fetchCtx, cancel := context.WithTimeout(ctx, recoveredConfigFetchTimeout)
 		defer cancel()
-		if err := fetchRecoveredRemoteBranch(fetchCtx, workDir, "origin", repo.DefaultBranch); err != nil {
+		if err := fetchRecoveredRemoteBranch(fetchCtx, gateDir, "origin", repo.DefaultBranch); err != nil {
 			slog.Warn("failed to fetch default branch while recovering run; trusted config disabled", "run_id", run.ID, "branch", repo.DefaultBranch, "error", err)
-		} else if sha, err := git.ResolveRef(ctx, workDir, "refs/remotes/origin/"+repo.DefaultBranch); err != nil {
+		} else if sha, err := git.ResolveRef(ctx, gateDir, "refs/remotes/origin/"+repo.DefaultBranch); err != nil {
 			slog.Warn("failed to resolve default branch while recovering run; trusted config disabled", "run_id", run.ID, "branch", repo.DefaultBranch, "error", err)
 		} else {
 			trustedSHA = sha
@@ -241,10 +244,10 @@ func (m *RunManager) loadRecoveredConfig(ctx context.Context, run *db.Run, repo 
 	}
 	// SECURITY: a trusted-config fetch failure must abort, not silently disable
 	// the disable_project_settings opt-out (see assertGateTrustedConfigReadable).
-	if err := assertGateTrustedConfigReadable(ctx, workDir, repo.DefaultBranch, trustedSHA); err != nil {
+	if err := assertGateTrustedConfigReadable(ctx, gateDir, repo.DefaultBranch, trustedSHA); err != nil {
 		return nil, err
 	}
-	trustedRepoCfg := loadTrustedRepoConfig(ctx, workDir, trustedSHA, run.ID)
+	trustedRepoCfg := loadTrustedRepoConfig(ctx, gateDir, trustedSHA, run.ID)
 	allowRepoCommands := trustedRepoCfg != nil && trustedRepoCfg.AllowRepoCommands
 	effectiveRepoCfg := config.EffectiveRepoConfig(repoCfg, trustedRepoCfg, allowRepoCommands)
 	cfg := config.MergeForRemote(globalCfg, effectiveRepoCfg, repo.UpstreamURL)
@@ -779,16 +782,18 @@ func branchFromRef(ref string) string {
 
 // loadTrustedRepoConfig reads .no-mistakes.yaml from the trusted
 // default-branch commit (trustedSHA - the exact SHA startRun just fetched and
-// resolved) in the worktree and parses it. Reading at a pinned SHA, rather
-// than the origin/<defaultBranch> remote-tracking ref, closes the stale-ref
-// hole: the gate worktree shares refs with the bare repo, so without a fresh
-// fetch + resolve the ref could point at a commit a previous run left behind.
+// resolved) and parses it. It reads in gateDir, the gate repository the daemon
+// owns and fetched that commit into, not in the run's worktree, which is the
+// run's to work in. Reading at a pinned SHA, rather than the
+// origin/<defaultBranch> remote-tracking ref, closes the stale-ref hole: the
+// gate keeps that ref between runs, so without a fresh fetch + resolve it could
+// point at a commit a previous run left behind.
 //
 // trustedSHA is empty when the default branch is unknown, the fetch failed,
 // or the ref did not resolve. The caller must first reject those cases with
 // assertGateTrustedConfigReadable; returning nil here remains defensive and
 // ensures EffectiveRepoConfig never uses pushed gate-control fields.
-func loadTrustedRepoConfig(ctx context.Context, wtDir, trustedSHA, runID string) *config.RepoConfig {
+func loadTrustedRepoConfig(ctx context.Context, gateDir, trustedSHA, runID string) *config.RepoConfig {
 	if trustedSHA == "" {
 		// No trusted SHA means no freshly-fetched default-branch commit to
 		// read from. Return nil so EffectiveRepoConfig forces empty
@@ -796,7 +801,7 @@ func loadTrustedRepoConfig(ctx context.Context, wtDir, trustedSHA, runID string)
 		// potentially stale origin/<defaultBranch> ref.
 		return nil
 	}
-	content, err := git.ShowFile(ctx, wtDir, trustedSHA, ".no-mistakes.yaml")
+	content, err := git.ShowFile(ctx, gateDir, trustedSHA, ".no-mistakes.yaml")
 	if err != nil {
 		// Path absent on the default branch is the common "repo has no
 		// trusted commands" case; log at debug so it isn't noisy. Other
@@ -819,7 +824,8 @@ func loadTrustedRepoConfig(ctx context.Context, wtDir, trustedSHA, runID string)
 // honored only from the trusted copy, so an unreadable trusted config must NOT
 // be silently treated as "not opted out" - no-mistakes cannot know whether the
 // repo relies on the boundary, so it refuses to run rather than risk launching a
-// gate agent with the project instructions loaded.
+// gate agent with the project instructions loaded. It reads in gateDir, where
+// loadTrustedRepoConfig does, so the two answer about the same objects.
 //
 // It distinguishes "could not read the trusted config at all" (abort) from
 // "read the trusted tree fine, there is simply no .no-mistakes.yaml on the
@@ -829,24 +835,24 @@ func loadTrustedRepoConfig(ctx context.Context, wtDir, trustedSHA, runID string)
 //   - the default branch could not be fetched/resolved to a pinned SHA,
 //   - the pinned commit or tree is not readable (missing object / partial fetch),
 //   - the trusted .no-mistakes.yaml is present but unreadable or unparseable.
-func assertGateTrustedConfigReadable(ctx context.Context, wtDir, defaultBranch, trustedSHA string) error {
+func assertGateTrustedConfigReadable(ctx context.Context, gateDir, defaultBranch, trustedSHA string) error {
 	if defaultBranch == "" {
 		return fmt.Errorf("cannot evaluate disable_project_settings: repository has no known default branch to read trusted config from")
 	}
 	if trustedSHA == "" {
 		return fmt.Errorf("cannot evaluate disable_project_settings: failed to fetch or resolve trusted default branch %q (refusing to run without reading the trusted config)", defaultBranch)
 	}
-	if _, err := git.Run(ctx, wtDir, "rev-parse", "-q", "--verify", trustedSHA+"^{commit}"); err != nil {
+	if _, err := git.Run(ctx, gateDir, "rev-parse", "-q", "--verify", trustedSHA+"^{commit}"); err != nil {
 		return fmt.Errorf("cannot evaluate disable_project_settings: trusted default-branch commit %s is not readable: %w", trustedSHA, err)
 	}
-	entry, err := git.Run(ctx, wtDir, "ls-tree", trustedSHA, "--", ".no-mistakes.yaml")
+	entry, err := git.Run(ctx, gateDir, "ls-tree", trustedSHA, "--", ".no-mistakes.yaml")
 	if err != nil {
 		return fmt.Errorf("cannot evaluate disable_project_settings: trusted default-branch tree at %s is not readable: %w", trustedSHA, err)
 	}
 	if entry == "" {
 		return nil
 	}
-	content, err := git.ShowFile(ctx, wtDir, trustedSHA, ".no-mistakes.yaml")
+	content, err := git.ShowFile(ctx, gateDir, trustedSHA, ".no-mistakes.yaml")
 	if err != nil {
 		return fmt.Errorf("cannot evaluate disable_project_settings: trusted .no-mistakes.yaml at %s is present but not readable: %w", trustedSHA, err)
 	}
@@ -1275,17 +1281,19 @@ func resolveRerunHead(ctx context.Context, gateDir, branch string, latest *db.Ru
 }
 
 // fetchRunDefaultBranch fetches the trusted branch from the refreshed
-// registration when it differs from the gate worktree's inherited origin. It
-// updates only the run worktree's existing origin tracking ref and never
-// rewrites clone or gate remote configuration. When the values agree after
-// redaction, origin remains authoritative so embedded credentials retained in
-// the gate can still authenticate without ever entering the database.
-func fetchRunDefaultBranch(ctx context.Context, workDir string, repo *db.Repo) error {
-	originURL, err := git.GetRemoteURL(ctx, workDir, "origin")
+// registration when it differs from the gate's origin. It runs in gateDir, the
+// gate repository, because git that reaches a remote belongs to the repository
+// the daemon owns and not to a run's worktree. It updates only the gate's
+// origin tracking ref and never rewrites clone or gate remote configuration.
+// When the values agree after redaction, origin remains authoritative so
+// embedded credentials retained in the gate can still authenticate without ever
+// entering the database.
+func fetchRunDefaultBranch(ctx context.Context, gateDir string, repo *db.Repo) error {
+	originURL, err := git.GetRemoteURL(ctx, gateDir, "origin")
 	if !repo.URLsVerified || (err == nil && safeurl.Redact(originURL) == repo.UpstreamURL) {
-		return git.FetchRemoteBranch(ctx, workDir, "origin", repo.DefaultBranch)
+		return git.FetchRemoteBranch(ctx, gateDir, "origin", repo.DefaultBranch)
 	}
-	return git.FetchRemoteBranchToRef(ctx, workDir, repo.UpstreamURL, repo.DefaultBranch, "refs/remotes/origin/"+repo.DefaultBranch)
+	return git.FetchRemoteBranchToRef(ctx, gateDir, repo.UpstreamURL, repo.DefaultBranch, "refs/remotes/origin/"+repo.DefaultBranch)
 }
 
 // fetchTrustedDefaultBranchSHA imports the live default branch into a
@@ -1555,7 +1563,7 @@ func (m *RunManager) startRunWithIntentSourceLocked(ctx context.Context, repo *d
 		return "", fmt.Errorf("configure worktree git identity: %w", err)
 	}
 	if storedPRBaseBranch != "" {
-		if err := steps.VerifyRemoteBranchExists(ctx, wtDir, storedPRBaseBranch); err != nil {
+		if err := steps.VerifyRemoteBranchExists(ctx, gateDir, storedPRBaseBranch); err != nil {
 			m.db.UpdateRunError(run.ID, err.Error())
 			trackStartFailure("pr_base_branch_missing")
 			return "", err
@@ -1567,15 +1575,15 @@ func (m *RunManager) startRunWithIntentSourceLocked(ctx context.Context, repo *d
 	// fetch failure fail closed: if the fetch errors or the ref does not
 	// resolve, trustedSHA stays empty, loadTrustedRepoConfig returns nil, and
 	// EffectiveRepoConfig drops the pushed branch's commands/agent. Without
-	// the resolve, a stale origin/<defaultBranch> left in the shared bare
-	// repo by a previous run could serve a trusted copy that the live default
-	// branch has already removed - silently running stale shell.
+	// the resolve, a stale origin/<defaultBranch> left in the gate by a
+	// previous run could serve a trusted copy that the live default branch has
+	// already removed - silently running stale shell.
 	var trustedSHA string
 	if repo.DefaultBranch != "" {
-		fetchErr := fetchRunDefaultBranch(ctx, wtDir, repo)
+		fetchErr := fetchRunDefaultBranch(ctx, gateDir, repo)
 		if fetchErr != nil {
-			slog.Warn("failed to fetch default branch into worktree; trusted config disabled (commands/agent from pushed branch will be dropped)", "run_id", run.ID, "branch", repo.DefaultBranch, "error", fetchErr)
-		} else if sha, err := git.ResolveRef(ctx, wtDir, "refs/remotes/origin/"+repo.DefaultBranch); err != nil {
+			slog.Warn("failed to fetch default branch; trusted config disabled (commands/agent from pushed branch will be dropped)", "run_id", run.ID, "branch", repo.DefaultBranch, "error", fetchErr)
+		} else if sha, err := git.ResolveRef(ctx, gateDir, "refs/remotes/origin/"+repo.DefaultBranch); err != nil {
 			slog.Warn("failed to resolve fetched default-branch ref; trusted config disabled", "run_id", run.ID, "branch", repo.DefaultBranch, "error", err)
 		} else {
 			trustedSHA = sha
@@ -1604,12 +1612,12 @@ func (m *RunManager) startRunWithIntentSourceLocked(ctx context.Context, repo *d
 	// commands/agent empty. An unreadable trusted tree aborts below.
 	// SECURITY: a trusted-config fetch failure must abort, not silently disable
 	// the disable_project_settings opt-out (see assertGateTrustedConfigReadable).
-	if err := assertGateTrustedConfigReadable(ctx, wtDir, repo.DefaultBranch, trustedSHA); err != nil {
+	if err := assertGateTrustedConfigReadable(ctx, gateDir, repo.DefaultBranch, trustedSHA); err != nil {
 		m.db.UpdateRunError(run.ID, err.Error())
 		trackStartFailure("trusted_config_unreadable")
 		return "", err
 	}
-	trustedRepoCfg := loadTrustedRepoConfig(ctx, wtDir, trustedSHA, run.ID)
+	trustedRepoCfg := loadTrustedRepoConfig(ctx, gateDir, trustedSHA, run.ID)
 	allowRepoCommands := trustedRepoCfg != nil && trustedRepoCfg.AllowRepoCommands
 	effectiveRepoCfg := config.EffectiveRepoConfig(repoCfg, trustedRepoCfg, allowRepoCommands)
 	if allowRepoCommands {
