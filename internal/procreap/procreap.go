@@ -1,5 +1,5 @@
 // Package procreap finds and terminates processes that outlived the pipeline
-// run whose worktree they were launched in.
+// run that launched them.
 //
 // Why a sweep is needed at all. Every subprocess no-mistakes spawns is already
 // isolated in its own process group by internal/shellenv, and that group is
@@ -16,7 +16,10 @@
 // standing: its current working directory. Pipeline children are launched in
 // (or below) the run's worktree, so a live process whose cwd resolves under
 // <NM_HOME>/worktrees/<repoID>/<runID> belongs to that run, no matter who its
-// parent is now. That is the association this package matches on.
+// parent is now. The worktree is not the only such directory: a run's test
+// agent also starts processes in the run's scratch directory, outside the
+// worktree, which the caller names in Options.Worktrees. Those directories are
+// the association this package matches on.
 //
 // Deliberately NOT matched: the command line. A path can appear in argv for
 // entirely legitimate reasons (a `git worktree` command, a grep, an
@@ -27,14 +30,14 @@
 // Safety rules, in order:
 //   - pid 0 and 1 are never signalled, and neither is this process or any of
 //     its ancestors.
-//   - A worktree whose run is still pending or running is never swept
+//   - A directory whose run is still pending or running is never swept
 //     (Options.RunActive).
 //   - Unscoped sweeps additionally require Options.MinAge, so a process that
 //     started moments ago is never mistaken for a leak.
 //   - SIGTERM first; SIGKILL only for what is still alive after Options.Grace.
 //
 // A process whose cwd is outside <NM_HOME>/worktrees and outside the run
-// worktrees the caller names explicitly (Options.Worktrees) can never match,
+// directories the caller names explicitly (Options.Worktrees) can never match,
 // which is what keeps long-lived unrelated daemons (a user's LaunchAgent
 // worker, an editor, another tool's background job) out of reach by
 // construction rather than by name-based allowlisting.
@@ -80,7 +83,7 @@ type Victim struct {
 	Killed   bool // true when SIGTERM was not enough and SIGKILL was needed
 }
 
-// Worktree is one run worktree named by the record of the run that created it.
+// Worktree is one run directory: a run's worktree, or its scratch directory.
 type Worktree struct {
 	Dir    string
 	RepoID string
@@ -92,11 +95,12 @@ type Options struct {
 	// WorktreesRoot is <NM_HOME>/worktrees. Required.
 	WorktreesRoot string
 
-	// Worktrees are run worktrees that do not live under WorktreesRoot,
-	// because the operator placed that repository's runs in a directory of
-	// their own (worktree_roots in the global config). Each entry must come
-	// from the record of the run that created it, and only that directory and
-	// its subdirectories are then in reach.
+	// Worktrees are run directories matched by name, which is the only way to
+	// reach one that does not live under WorktreesRoot: a run worktree the
+	// operator placed in a directory of their own (worktree_roots in the global
+	// config), and a run's scratch directory. An entry outside WorktreesRoot
+	// must belong to a recorded run, and only a process in that directory or
+	// its subdirectories is then matched.
 	//
 	// Reach there cannot be a path shape the way it is under WorktreesRoot,
 	// which this process owns outright: the operator keeps their own files,
@@ -111,7 +115,7 @@ type Options struct {
 	// be applied to it.
 	Worktrees []Worktree
 
-	// Scopes, when set, restricts the sweep to exactly these worktree
+	// Scopes, when set, restricts the sweep to exactly these run
 	// directories and their subdirectories. The caller that sets them owns
 	// those runs and has already observed their execution return, so RunActive
 	// and MinAge are not consulted for a scoped sweep.
@@ -124,8 +128,8 @@ type Options struct {
 	// MinAge skips processes younger than this. Ignored when Scopes is set.
 	MinAge time.Duration
 
-	// RunActive reports whether the run still owns its worktree; its worktree
-	// is then left alone. A nil RunActive means "no run is active", which is
+	// RunActive reports whether the run still owns its directories; they are
+	// then left alone. A nil RunActive means "no run is active", which is
 	// only correct for a scoped sweep. Ignored when Scopes is set.
 	RunActive func(repoID, runID string) bool
 
@@ -246,8 +250,9 @@ func SweepRunWorktree(worktreesRoot, repoID, runID, dir string, reason string) {
 	SweepRunWorktrees(worktreesRoot, []Worktree{{Dir: dir, RepoID: repoID, RunID: runID}}, reason)
 }
 
-// SweepRunWorktrees is SweepRunWorktree for a caller that is about to remove
-// several of a repository's worktrees at once, such as eject.
+// SweepRunWorktrees is SweepRunWorktree for a caller with more than one
+// directory to sweep at once: several of a repository's worktrees, as at eject,
+// or one run's worktree and scratch directory.
 //
 // Reading the process table is the expensive part of a sweep and it is paid per
 // call, not per directory: one pass over `ps` plus one cwd read for every

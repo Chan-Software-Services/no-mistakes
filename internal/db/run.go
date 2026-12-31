@@ -20,6 +20,8 @@ type Run struct {
 	Branch  string
 	HeadSHA string
 	BaseSHA string
+	// EvidenceDir is the recorded evidence directory; see SetRunEvidenceDir.
+	EvidenceDir *string
 	// WorktreeDir is the directory this run's worktree was created in, resolved
 	// once at run creation from the operator's configured placement (see
 	// internal/worktrees). Every consumer of an existing run's worktree reads
@@ -98,13 +100,13 @@ type Run struct {
 	UpdatedAt        int64
 }
 
-const runColumns = `id, repo_id, branch, head_sha, base_sha, worktree_dir, submitted_head_sha, no_mistakes_version, no_mistakes_build_sha, review_approved_head_sha, status, pr_url, pr_state, pr_state_observed_at, ci_ready_at, COALESCE(ci_ready_no_ci, 0), last_pushed_sha, push_target_kind, push_target_fingerprint, push_ref, last_pushed_at, push_generation, COALESCE(push_active, 0), terminal_head_verified_at, custody_returned_at, error, awaiting_agent_since, COALESCE(parked_ms, 0), intent, intent_source, intent_session_id, intent_score, launch_nonce, launch_validation_generation, launch_intent_digest, launch_receipt_claimed_at, pr_base_branch, COALESCE(omit_intent, 0), pi_profile, verification_plan, created_at, updated_at`
+const runColumns = `id, repo_id, branch, head_sha, base_sha, worktree_dir, evidence_dir, submitted_head_sha, no_mistakes_version, no_mistakes_build_sha, review_approved_head_sha, status, pr_url, pr_state, pr_state_observed_at, ci_ready_at, COALESCE(ci_ready_no_ci, 0), last_pushed_sha, push_target_kind, push_target_fingerprint, push_ref, last_pushed_at, push_generation, COALESCE(push_active, 0), terminal_head_verified_at, custody_returned_at, error, awaiting_agent_since, COALESCE(parked_ms, 0), intent, intent_source, intent_session_id, intent_score, launch_nonce, launch_validation_generation, launch_intent_digest, launch_receipt_claimed_at, pr_base_branch, COALESCE(omit_intent, 0), pi_profile, verification_plan, created_at, updated_at`
 
 func scanRun(row interface {
 	Scan(...any) error
 }, r *Run) error {
 	return row.Scan(
-		&r.ID, &r.RepoID, &r.Branch, &r.HeadSHA, &r.BaseSHA, &r.WorktreeDir, &r.SubmittedHeadSHA, &r.NoMistakesVersion, &r.NoMistakesBuildSHA, &r.ReviewApprovedHeadSHA, &r.Status,
+		&r.ID, &r.RepoID, &r.Branch, &r.HeadSHA, &r.BaseSHA, &r.WorktreeDir, &r.EvidenceDir, &r.SubmittedHeadSHA, &r.NoMistakesVersion, &r.NoMistakesBuildSHA, &r.ReviewApprovedHeadSHA, &r.Status,
 		&r.PRURL, &r.PRState, &r.PRStateObservedAt, &r.CIReadyAt, &r.CIReadyNoCI,
 		&r.LastPushedSHA, &r.PushTargetKind, &r.PushTargetFingerprint, &r.PushRef,
 		&r.LastPushedAt, &r.PushGeneration, &r.PushActive, &r.TerminalHeadVerifiedAt,
@@ -114,6 +116,15 @@ func scanRun(row interface {
 		&r.PRBaseBranch, &r.OmitIntent, &r.PiProfile, &r.VerificationPlan,
 		&r.CreatedAt, &r.UpdatedAt,
 	)
+}
+
+// EvidencePath returns the recorded evidence directory of this run, or "" when
+// none was recorded.
+func (r *Run) EvidencePath() string {
+	if r == nil || r.EvidenceDir == nil {
+		return ""
+	}
+	return *r.EvidenceDir
 }
 
 // WorktreePath returns the recorded worktree directory of this run, or "" for
@@ -751,6 +762,45 @@ func (d *DB) SetRunWorktreeDir(id, dir string) error {
 		return fmt.Errorf("set run worktree dir: %w", err)
 	}
 	return nil
+}
+
+// SetRunEvidenceDir records the directory this run's evidence is written
+// under. The caller writes it before the pipeline first starts, so that what an
+// agent started in that scratch directory stays findable after an edit of
+// test.evidence.local_root. A resume under another root does not update it.
+func (d *DB) SetRunEvidenceDir(id, dir string) error {
+	_, err := d.sql.Exec(`UPDATE runs SET evidence_dir = ?, updated_at = ? WHERE id = ?`, dir, now(), id)
+	if err != nil {
+		return fmt.Errorf("set run evidence dir: %w", err)
+	}
+	return nil
+}
+
+// RunEvidence names one run and the evidence directory recorded for it ("" when
+// none was).
+type RunEvidence struct {
+	RunID  string
+	RepoID string
+	Dir    string
+}
+
+// RunEvidenceDirs returns every run's recorded evidence directory, newest
+// first. Run rows are never pruned, so the result grows with run history.
+func (d *DB) RunEvidenceDirs() ([]RunEvidence, error) {
+	rows, err := d.sql.Query(`SELECT id, repo_id, COALESCE(evidence_dir, '') FROM runs ORDER BY created_at DESC, id DESC`)
+	if err != nil {
+		return nil, fmt.Errorf("get run evidence dirs: %w", err)
+	}
+	defer rows.Close()
+	var out []RunEvidence
+	for rows.Next() {
+		var run RunEvidence
+		if err := rows.Scan(&run.RunID, &run.RepoID, &run.Dir); err != nil {
+			return nil, fmt.Errorf("scan run evidence dir: %w", err)
+		}
+		out = append(out, run)
+	}
+	return out, rows.Err()
 }
 
 // UpdateRunHeadSHA updates the run head SHA and timestamp.

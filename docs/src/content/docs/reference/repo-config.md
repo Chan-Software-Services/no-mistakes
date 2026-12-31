@@ -743,7 +743,7 @@ rebase:
 What the merge shape keeps:
 
 - **The reviewed head** stays on the branch as the merge commit's first parent, and every commit already on the branch keeps its SHA.
-- **Publication** is a fast-forward: an open PR's head is appended to, never rewritten, and no push needs `--force`. The CI step's merge-conflict repair merges the PR's base the same way, so it publishes as a fast-forward too.
+- **Publication** stays a fast-forward across a merge: a remote branch head that your branch already contained is still contained, so an open PR's head is appended to and integrating the base needs no `--force`. A remote head that is not an ancestor of the pushed head is updated only when the [push safety check](/no-mistakes/reference/pipeline-steps/#push) allows it, with a `--force-with-lease` anchored to the head it read. The CI step's merge-conflict repair merges the PR's base the same way, with the same effect.
 - **Continuity.** The CI step publishes a repair without a full revalidation cycle only when it can prove the repaired head continues the reviewed head (see [`ci.revalidate_repairs`](#cirevalidate_repairs)). After a merge that proof is plain ancestry, because the reviewed head is a parent.
 - **Attestation.** A review attestation that binds to an exact commit SHA survives a merge, because the attested commit stays in the branch's history.
 
