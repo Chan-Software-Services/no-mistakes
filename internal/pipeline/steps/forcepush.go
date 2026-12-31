@@ -2,6 +2,7 @@ package steps
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/kunchenguid/no-mistakes/internal/git"
@@ -51,26 +52,25 @@ func (e *forcePushWouldDiscardError) Error() string {
 
 // resolveForcePushDecision re-reads the current state of ref on the push remote
 // and decides whether force-pushing newHeadSHA would discard commits the
-// pipeline never saw. It returns a decision the caller acts on, or a non-nil
+// pipeline never incorporated. It returns a decision the caller acts on, or a non-nil
 // error when the push must NOT proceed (either git failed, in which case we
 // fail safe rather than degrade to a blind --force, or the push would discard
-// unseen upstream commits).
+// such commits).
 //
-// lastSeenSHA is the remote head the pipeline last observed or produced for this branch:
-//   - push step: the run's recorded pushed head, a prior pipeline run's recorded
-//     pushed head for this branch, or the remote-tracking ref synced by the Rebase
-//     step. On a normal push that tracking ref is the remote head the run started
-//     from; on an operator's force push over prior generations, provenance
-//     records keep it anchored to what the pipeline previously pushed or observed.
-//   - CI step: the run's last-recorded head, i.e. what the pipeline last pushed.
+// lastPublishedSHA is the head the pipeline last published to this branch: this
+// run's recorded pushed head, else a prior run's, else "". It is never a head
+// the pipeline has only fetched.
 //
-// When the remote still points there the push is safe (it only fast-forwards or
-// replays our own prior state). Otherwise the remote moved out of band and the
-// push is allowed only when every commit now on the remote is already
-// incorporated, by content (patch-id), into newHeadSHA, or is part of the
-// history the run already knew (reachable from baseSHA) and is thus a deliberate
-// rewrite rather than a clobber. Anything else is refused rather than discarded.
-func resolveForcePushDecision(gitRun gitRunner, pushURL, ref, newHeadSHA, lastSeenSHA, baseSHA string) (forcePushDecision, error) {
+// When the remote still points there, the push replaces only what the pipeline
+// itself published. Otherwise, or when nothing is recorded, the push is allowed
+// only when every commit now on the remote is already incorporated, by content
+// (patch-id, in a commit beyond the run's base or the base branch), into
+// newHeadSHA, or is part of the history the run already knew (reachable from
+// baseSHA or from one of operatorSubmitted) and is thus a deliberate rewrite
+// rather than a clobber. Anything else is refused rather than discarded. baseTip
+// names the base branch's tip as this run's Rebase step fetched it; "" leaves
+// that tip out of the patch-id match.
+func resolveForcePushDecision(gitRun gitRunner, pushURL, ref, newHeadSHA, lastPublishedSHA, baseSHA, baseTip string, operatorSubmitted ...string) (forcePushDecision, error) {
 	current, err := lsRemoteSHA(gitRun, pushURL, ref)
 	if err != nil {
 		return forcePushDecision{}, fmt.Errorf("resolve remote head for %s: %w", ref, err)
@@ -88,16 +88,17 @@ func resolveForcePushDecision(gitRun gitRunner, pushURL, ref, newHeadSHA, lastSe
 	if _, err := gitRun("merge-base", "--is-ancestor", current, newHeadSHA); err == nil {
 		return forcePushDecision{remoteSHA: current, fastForward: true}, nil
 	}
-	if lastSeenSHA != "" && current == lastSeenSHA {
-		// Remote unchanged since the pipeline last observed it: the force-push
-		// only rewrites history we built on or last produced ourselves.
+	if lastPublishedSHA != "" && current == lastPublishedSHA {
+		// Remote still at what the pipeline last published: the force-push only
+		// rewrites what it put there itself.
 		return forcePushDecision{remoteSHA: current}, nil
 	}
-	// The remote moved to a commit we did not produce. Allow the push only if
+	// The remote is not at a recorded publication. Allow the push only if
 	// everything now on the remote is already represented in what we are about
 	// to push (or in the history the run is knowingly rewriting); otherwise
 	// refuse rather than discard it.
-	dropped, err := remoteCommitsNotIncorporated(gitRun, pushURL, ref, newHeadSHA, current, baseSHA)
+	known := append([]string{baseSHA}, operatorSubmitted...)
+	dropped, err := remoteCommitsNotIncorporated(gitRun, pushURL, ref, newHeadSHA, current, baseTip, known)
 	if err != nil {
 		return forcePushDecision{}, fmt.Errorf("verify force-push safety for %s: %w", ref, err)
 	}
@@ -122,10 +123,10 @@ func lsRemoteSHA(gitRun gitRunner, remote, ref string) (string, error) {
 }
 
 // remoteCommitsNotIncorporated returns the commits reachable from remoteSHA
-// whose changes are not already present (by patch-id) in newHeadSHA and are not
-// part of the history the run already knew (reachable from baseSHA). It first
-// fetches the remote branch tip's objects for the comparison, writing neither
-// FETCH_HEAD nor a remote-tracking ref.
+// that are not reachable from newHeadSHA or from any of the known commits, and
+// whose changes newHeadSHA does not carry (by patch-id, in a commit beyond the
+// known ones or baseTip). It first fetches the remote branch tip's objects for
+// the comparison, writing neither FETCH_HEAD nor a remote-tracking ref.
 //
 // Using --cherry-pick (patch-id equivalence) rather than a plain ancestry check
 // is what makes this correct across an operator's own rebase: a clean rebase
@@ -133,22 +134,29 @@ func lsRemoteSHA(gitRun gitRunner, remote, ref string) (string, error) {
 // recognized as incorporated, while a commit that only ever existed on the
 // remote is reported as about-to-be-discarded.
 //
-// Excluding baseSHA's ancestors (^baseSHA) is what lets a force push legitimately
+// Excluding the ancestors of the known commits (the run's base, and earlier
+// submissions of the operator's own) is what lets a force push legitimately
 // rewrite history the gate already knew - the common amend, or reverting the
 // pipeline's own prior autofix commit - without flagging it as data loss, while
-// still catching a commit that reached the branch out of band (which, having
-// arrived after the run's base, is never an ancestor of baseSHA). baseSHA is
+// still catching a commit that reached the branch out of band. A known commit is
 // omitted when empty/zero or not resolvable locally, which only makes the check
 // stricter (more likely to refuse), never laxer.
-func remoteCommitsNotIncorporated(gitRun gitRunner, pushURL, ref, newHeadSHA, remoteSHA, baseSHA string) ([]string, error) {
+//
+// That exclusion also hides, from the patch-id comparison, the head's own copy
+// of a commit that a known commit reaches. So a commit the walk lists is still
+// carried when replayedCommits finds it.
+func remoteCommitsNotIncorporated(gitRun gitRunner, pushURL, ref, newHeadSHA, remoteSHA, baseTip string, known []string) ([]string, error) {
 	branch := strings.TrimPrefix(ref, "refs/heads/")
 	if _, err := gitRun("fetch", "--no-tags", "--no-write-fetch-head", pushURL, "refs/heads/"+branch); err != nil {
 		return nil, fmt.Errorf("fetch remote branch: %w", err)
 	}
 	args := []string{"rev-list", "--cherry-pick", "--right-only", newHeadSHA + "..." + remoteSHA}
-	if baseSHA != "" && !git.IsZeroSHA(baseSHA) {
-		if _, err := gitRun("rev-parse", "--verify", "--quiet", baseSHA+"^{commit}"); err == nil {
-			args = append(args, "^"+baseSHA)
+	for _, sha := range known {
+		if sha == "" || git.IsZeroSHA(sha) {
+			continue
+		}
+		if _, err := gitRun("rev-parse", "--verify", "--quiet", sha+"^{commit}"); err == nil {
+			args = append(args, "^"+sha)
 		}
 	}
 	out, err := gitRun(args...)
@@ -161,7 +169,32 @@ func remoteCommitsNotIncorporated(gitRun gitRunner, pushURL, ref, newHeadSHA, re
 			commits = append(commits, line)
 		}
 	}
-	return commits, nil
+	if len(commits) == 0 {
+		return nil, nil
+	}
+	replayed := replayedCommits(gitRun, newHeadSHA, remoteSHA, baseTip)
+	return slices.DeleteFunc(commits, func(sha string) bool { return replayed[sha] }), nil
+}
+
+// replayedCommits returns the commits of remoteSHA whose patch a commit of
+// newHeadSHA beyond baseTip repeats. Only a commit git marks as equal counts:
+// one the walk leaves out says nothing, since baseTip can be remoteSHA itself.
+// Without a readable baseTip it returns none.
+func replayedCommits(gitRun gitRunner, newHeadSHA, remoteSHA, baseTip string) map[string]bool {
+	if baseTip == "" {
+		return nil
+	}
+	out, err := gitRun("rev-list", "--cherry-mark", "--right-only", newHeadSHA+"..."+remoteSHA, "^"+baseTip)
+	if err != nil {
+		return nil
+	}
+	replayed := map[string]bool{}
+	for _, line := range strings.Fields(out) {
+		if sha, equal := strings.CutPrefix(line, "="); equal {
+			replayed[sha] = true
+		}
+	}
+	return replayed
 }
 
 func shortSHAs(shas []string) []string {

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -114,6 +115,75 @@ func TestPushReceivedTracksRunTelemetry(t *testing.T) {
 	}
 	if _, ok := finished.fields["duration_ms"]; !ok {
 		t.Fatal("expected duration_ms in run finished telemetry")
+	}
+}
+
+// The Push step reads the gate push mark as "the operator submitted this head",
+// so a run that no push into the gate started must not carry it.
+func TestOnlyAPushIntoTheGateMarksItsRun(t *testing.T) {
+	step := &mockPassStep{name: types.StepReview}
+	p, d := startTestDaemonWithSteps(t, func() []pipeline.Step { return []pipeline.Step{step} })
+	repo, first := setupTestGitRepo(t, p, d, "gate-push-mark-repo")
+	client, err := ipc.Dial(p.Socket())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	advanceGate := func(message string) string {
+		gitCmd(t, repo.WorkingPath, "commit", "--allow-empty", "-m", message)
+		gitCmd(t, repo.WorkingPath, "push", "gate", "HEAD:refs/heads/main")
+		return gitOutput(t, repo.WorkingPath, "rev-parse", "HEAD")
+	}
+
+	var pushed ipc.PushReceivedResult
+	if err := client.Call(ipc.MethodPushReceived, &ipc.PushReceivedParams{
+		Gate: p.RepoDir(repo.ID), Ref: "refs/heads/main",
+		Old: "0000000000000000000000000000000000000000", New: first,
+	}, &pushed); err != nil {
+		t.Fatal(err)
+	}
+	waitForRunTerminalState(t, d, pushed.RunID)
+
+	var rerun ipc.RerunResult
+	if err := client.Call(ipc.MethodRerun, &ipc.RerunParams{RepoID: repo.ID, Branch: "main"}, &rerun); err != nil {
+		t.Fatal(err)
+	}
+	waitForRunTerminalState(t, d, rerun.RunID)
+
+	withNonce := advanceGate("pushed with a launch nonce")
+	var noncePushed ipc.PushReceivedResult
+	if err := client.Call(ipc.MethodPushReceived, &ipc.PushReceivedParams{
+		Gate: p.RepoDir(repo.ID), Ref: "refs/heads/main", Old: first, New: withNonce,
+		Intent: "pushed", LaunchNonce: "gate-push-nonce", ValidationGeneration: "generation-push-001",
+	}, &noncePushed); err != nil {
+		t.Fatal(err)
+	}
+	waitForRunTerminalState(t, d, noncePushed.RunID)
+
+	unpushed := advanceGate("started without a push notification")
+	var fresh ipc.StartFreshRunResult
+	if err := client.Call(ipc.MethodStartFreshRun, &ipc.StartFreshRunParams{
+		RepoID: repo.ID, Branch: "main", HeadSHA: unpushed,
+		Intent: "fresh", LaunchNonce: "fresh-nonce", ValidationGeneration: "generation-fresh-001",
+	}, &fresh); err != nil {
+		t.Fatal(err)
+	}
+	waitForRunTerminalState(t, d, fresh.Receipt.RunID)
+
+	probe, err := d.InsertRun(repo.ID, "main", unpushed, first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := d.EarlierGatePushHeads(repo.ID, "main", probe.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// One entry for each marked run, so a marked rerun would list first twice.
+	want := []string{first, withNonce}
+	slices.Sort(got)
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		t.Fatalf("heads of marked runs = %v, want the two pushed heads %v", got, want)
 	}
 }
 

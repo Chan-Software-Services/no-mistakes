@@ -662,10 +662,11 @@ type Rebase struct {
 	// --no-ff` commit whose FIRST parent is the head the pipeline reviewed.
 	// The reviewed head stays an ancestor, so the CI step's continuity rule
 	// (see CI.RevalidateRepairs) is satisfied by ancestry rather than by a
-	// content guess, and publication is a fast-forward, so an open PR's head is
-	// appended to rather than rewritten and a review attestation bound to an
-	// exact SHA survives. A merge that conflicts is never resolved by the
-	// pipeline: the step parks for the operator to merge by hand.
+	// content guess. A remote head the reviewed head already contained stays
+	// contained, so integrating the base never rewrites an open PR's head and a
+	// review attestation bound to an exact SHA survives. A merge that conflicts
+	// is never resolved by the pipeline: the step parks for the operator to
+	// merge by hand.
 	//
 	// The key keeps parsing so an existing config that says "merge" still
 	// loads, and "rebase" fails closed (validateRebaseRaw).

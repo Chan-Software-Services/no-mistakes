@@ -59,14 +59,8 @@ func (s *RebaseStep) Execute(sctx *pipeline.StepContext) (*pipeline.StepOutcome,
 	}
 	// Sync the push branch's remote-tracking ref only when we are about to merge
 	// it (a normal push). On a force push we deliberately skip both the fetch
-	// and the merge: the pushed commit is authoritative, and the remote-tracking
-	// ref must keep pointing at the head we last *observed* rather than the live
-	// tip. The push step uses that tracking ref as its force-with-lease anchor;
-	// if we refreshed it here, the anchor would equal the live remote head and the
-	// lease's "remote unchanged since we last saw it" fast path would pass even
-	// when the remote carries an out-of-band commit - silently clobbering it
-	// (the original #281/#305 hazard, in the force-push path). Leaving it stale is
-	// what lets the push step's content check catch that case.
+	// and the merge: the pushed commit is authoritative, and the push step
+	// decides what it may replace (resolveForcePushDecision).
 	if !forcePush && branch != "" && branch != defaultBranch {
 		if strings.TrimSpace(sctx.Repo.ForkURL) == "" {
 			if err := fetchRunUpstreamBranch(ctx, sctx, branch); err != nil {

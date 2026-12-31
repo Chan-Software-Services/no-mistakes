@@ -149,7 +149,11 @@ The pipeline only appends to a branch: fix commits, and merge commits of a moved
 A head that lacks either one is a history the pipeline rewrote, such as a rebase, an agent's reset, or a dropped commit.
 The Push step and the CI step's repair publication share one publication path, which refuses such a head before it writes the PR attestation and before any push, whatever Review approved and whatever the force-push lease would allow.
 A missing, malformed, or unreachable submitted head fails closed.
-An operator who rewrites their branch and force-pushes it to the gate starts a new run whose submitted head is that rewrite, so the rewrite still publishes, through the same guarded `--force-with-lease` push as before.
+An operator who rewrites their branch and force-pushes it to the gate starts a new run whose submitted head is that rewrite, so this rule does not refuse the rewrite, which publishes through the same guarded `--force-with-lease` push as before, subject to the check of the remote branch.
+A remote branch that still stands at the head the pipeline last published is leased on that head.
+Otherwise, and when no publication is recorded, each commit on the remote branch must be carried by the new head (by patch-id, in a commit beyond the run's base or the base branch) or reachable from the run's base.
+When no publication is recorded, a commit reachable from a head that an earlier push into the gate submitted for the branch also counts, so an operator can still rewrite their own earlier submission.
+A head from a rerun, from a run started without a push, or from a run recorded before the gate tracked how runs were started does not count.
 The run that follows `no-mistakes sync --replace-published` is the same case: its submitted head is the operator's history and its base is the replaced published head, which the gate pins at the previous run's recovery ref.
 That run start fails closed: when the branch's runs cannot be read, or the replacement's evidence is present but whether the new head contains the replaced head cannot be checked, the run does not start, rather than take a base under which the Rebase step would merge the replaced head back in.
 

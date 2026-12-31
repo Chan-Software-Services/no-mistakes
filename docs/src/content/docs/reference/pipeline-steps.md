@@ -152,7 +152,7 @@ Follow-up review passes use the history to avoid re-reporting user-ignored findi
 
 ### Pipeline HEAD continuity
 
-At entry to every repository gate and every core step from Test through CI, no-mistakes compares the live worktree `HEAD` with the pipeline-recorded head. An equal head or a pipeline-descendant commit continues. A backward reset, divergent sibling, or unverifiable relationship stops that step before it does any of its own work, including for steps that would not create a commit. The one thing that runs first is the CI step undoing a merge or rebase that an interrupted attempt left in the worktree. A failed check fails the run, except when the CI step is retrying a repair that a protected-path refusal held back, where the run parks for approval.
+At entry to every repository gate and every core step from Test through CI, no-mistakes compares the live worktree `HEAD` with the pipeline-recorded head. An equal head or a pipeline-descendant commit continues. A backward reset, divergent sibling, or unverifiable relationship stops that step before it does any of its own work, including for steps that would not create a commit. The one thing that runs first is the CI step undoing a merge or rebase that an interrupted attempt left in the worktree. A failed check fails the run, except when the CI step is retrying a repair that a protected-path refusal held back, where the run parks.
 
 ## Test
 
@@ -265,7 +265,7 @@ Pushes the validated branch to the configured push target.
 - Requires the commit proposed for push to contain the run's submitted head and, once the run has published, its last pushed head. A head that lacks either one (a rebase, an agent's reset, a dropped commit) is refused before the attestation write and before any push, and a missing, malformed, or unreachable submitted head fails closed. The CI step's repair publication goes through the same check. See [Publication keeps the run's history](/no-mistakes/concepts/gate-model/#publication-keeps-the-runs-history)
 - Re-reads the push target via `git ls-remote` before pushing
 - Before pushing a non-base branch, refreshes an existing PR attestation using the [pre-push attestation protocol](#pipeline-step-attestation), which owns provider coverage, snapshot selection, and failure behavior.
-- For existing branches, refuses to force-push when the live remote carries commits the pipeline has not incorporated by patch-id
+- For existing branches, when no publication is recorded or the remote no longer stands at the recorded head, refuses to force-push if the remote carries commits that are neither incorporated by patch-id (in a commit beyond the run's base or the base branch) nor reachable from the run's base or, when no publication is recorded, from a head that an earlier push into the gate submitted for this branch. In a run whose Rebase step was skipped, or whose steps cannot be read, only a commit beyond the run's base can incorporate one by patch-id
 - Fails closed when the remote safety check cannot verify whether the push would discard existing remote work
 - Uses `--force-with-lease=<ref>:<sha>`, anchored to the remote head it just read, for an allowed update of an existing branch whose remote head is not an ancestor of the head being pushed
 - Pushes the exact verified commit SHA instead of mutable worktree `HEAD`
