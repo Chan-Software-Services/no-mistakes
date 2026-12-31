@@ -149,7 +149,7 @@ func TestResolveForcePushDecision_RefusesUnincorporatedRemoteCommit(t *testing.T
 	gitCmd(t, dir, "commit", "-m", "local")
 	newHead := gitCmd(t, dir, "rev-parse", "HEAD")
 
-	// lastSeen is the OLD tip (stale): the remote moved past it out of band.
+	// lastPublished is the OLD tip (stale): the remote moved past it out of band.
 	_, err := resolveForcePushDecision(gitRun, remote, "refs/heads/feature", newHead, featureSHA, "")
 	if err == nil {
 		t.Fatal("expected refusal when the remote carries an unincorporated commit")
@@ -163,9 +163,9 @@ func TestResolveForcePushDecision_RefusesUnincorporatedRemoteCommit(t *testing.T
 	}
 }
 
-// When the remote moved past lastSeen but its commits are already incorporated
+// When the remote moved past lastPublished but its commits are already incorporated
 // (by content) into the head being pushed, the push is safe and must be allowed
-// even though the lease anchor differs from lastSeen.
+// even though the lease anchor differs from lastPublished.
 func TestResolveForcePushDecision_AllowsWhenRemoteContentIncorporated(t *testing.T) {
 	t.Parallel()
 	dir, gitRun, remote, featureSHA := newForcePushFixture(t)
@@ -191,7 +191,7 @@ func TestResolveForcePushDecision_AllowsWhenRemoteContentIncorporated(t *testing
 	gitCmd(t, dir, "commit", "-m", "extra on top")
 	newHead := gitCmd(t, dir, "rev-parse", "HEAD")
 
-	// lastSeen is stale (the old tip), forcing the content-incorporation check.
+	// lastPublished is stale (the old tip), forcing the content-incorporation check.
 	d, err := resolveForcePushDecision(gitRun, remote, "refs/heads/feature", newHead, featureSHA, "")
 	if err != nil {
 		t.Fatalf("expected push allowed when remote content is incorporated, got %v", err)
@@ -217,7 +217,7 @@ func TestResolveForcePushDecision_AllowsRewriteOfKnownBaseHistory(t *testing.T) 
 	gitCmd(t, dir, "commit", "-m", "rewritten feature")
 	newHead := gitCmd(t, dir, "rev-parse", "HEAD")
 
-	// lastSeen empty to force the content check; baseSHA is the prior branch tip
+	// lastPublished empty to force the content check; baseSHA is the prior branch tip
 	// the user is knowingly rewriting.
 	d, err := resolveForcePushDecision(gitRun, remote, "refs/heads/feature", newHead, "", featureSHA)
 	if err != nil {
@@ -268,7 +268,7 @@ func TestResolveForcePushDecision_RefusesOutOfBandEvenWithBase(t *testing.T) {
 // Issue #837: When an earlier generation of the pipeline pushed generation N
 // (e.g. featureSHA), and a mid-run base advance triggers a conflict rebase that
 // drops or folds duplicate fix hunks, pushing the rewritten head must be allowed
-// because the remote still points at the run's own prior pushed generation (lastSeen).
+// because the remote still points at the run's own prior pushed generation (lastPublished).
 func TestResolveForcePushDecision_AllowsPushWhenRemoteEqualsPriorPipelinePushedGeneration(t *testing.T) {
 	t.Parallel()
 	dir, gitRun, remote, featureSHA := newForcePushFixture(t)
@@ -290,7 +290,7 @@ func TestResolveForcePushDecision_AllowsPushWhenRemoteEqualsPriorPipelinePushedG
 	gitCmd(t, dir, "commit", "-m", "feature v2")
 	newHead := gitCmd(t, dir, "rev-parse", "HEAD")
 
-	// lastSeen is the pipeline's prior pushed generation (featureSHA).
+	// lastPublished is the pipeline's prior pushed generation (featureSHA).
 	// Because the remote still equals featureSHA (no out-of-band human pushes arrived),
 	// this force-push is an authorized update of the pipeline's own prior output.
 	d, err := resolveForcePushDecision(gitRun, remote, "refs/heads/feature", newHead, featureSHA, newBase)

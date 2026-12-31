@@ -47,6 +47,7 @@ CREATE TABLE IF NOT EXISTS runs (
     omit_intent          INTEGER NOT NULL DEFAULT 0,
     pi_profile           TEXT,
     verification_plan    TEXT,
+    gate_push            INTEGER,
     created_at           INTEGER NOT NULL,
     updated_at           INTEGER NOT NULL
 );
@@ -368,4 +369,9 @@ var migrationStatements = []string{
 	`ALTER TABLE agent_invocations ADD COLUMN workload_lines INTEGER`,
 	`ALTER TABLE agent_invocations ADD COLUMN finding_count INTEGER`,
 	`ALTER TABLE step_results ADD COLUMN approval_reason TEXT`,
+	// Set only on a run that a push into the gate started, so its
+	// submitted_head_sha is a head the operator pushed. Nullable and never
+	// backfilled: a run without it vouches for no commit when Push checks what
+	// the remote branch holds.
+	`ALTER TABLE runs ADD COLUMN gate_push INTEGER`,
 }

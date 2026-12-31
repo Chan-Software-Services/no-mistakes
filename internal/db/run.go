@@ -411,6 +411,38 @@ func (d *DB) GetRunsByRepo(repoID string) ([]*Run, error) {
 	return runs, rows.Err()
 }
 
+// MarkRunGatePush records that a push into the gate started this run.
+func (d *DB) MarkRunGatePush(id string) error {
+	if _, err := d.sql.Exec(`UPDATE runs SET gate_push = 1 WHERE id = ?`, id); err != nil {
+		return fmt.Errorf("mark run as started by a gate push: %w", err)
+	}
+	return nil
+}
+
+// EarlierGatePushHeads returns the submitted head of each run of the same
+// repository and branch that a push into the gate started and that was recorded
+// before the run runID. branch may be a short name or a full ref.
+func (d *DB) EarlierGatePushHeads(repoID, branch, runID string) ([]string, error) {
+	short := strings.TrimPrefix(branch, "refs/heads/")
+	rows, err := d.sql.Query(
+		`SELECT submitted_head_sha FROM runs WHERE repo_id = ? AND branch IN (?, ?) AND gate_push = 1 AND submitted_head_sha IS NOT NULL AND rowid < (SELECT rowid FROM runs WHERE id = ?)`,
+		repoID, short, "refs/heads/"+short, runID,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("get earlier gate push heads: %w", err)
+	}
+	defer rows.Close()
+	var heads []string
+	for rows.Next() {
+		var head string
+		if err := rows.Scan(&head); err != nil {
+			return nil, fmt.Errorf("scan gate push head: %w", err)
+		}
+		heads = append(heads, head)
+	}
+	return heads, rows.Err()
+}
+
 // GetRunsByRepoHead returns the runs for a repo matching an exact branch and
 // head SHA, newest first. It lets a caller detect the run created by a specific
 // push without scanning (and rebuilding step data for) the repo's entire run

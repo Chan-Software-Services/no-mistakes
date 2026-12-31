@@ -151,13 +151,19 @@ func publishRunHead(sctx *pipeline.StepContext, headBeingPushed, localRefUpdate 
 	}
 
 	// Decide whether force-pushing would discard commits this head does not carry.
-	// A remote still at the last recorded publication is safe to replace;
+	// A remote still at the last recorded publication is leased on that head;
 	// otherwise, or with none recorded, the remote branch's content is checked.
+	// With none recorded, that check also leaves out what the operator's earlier
+	// submissions of this branch reach.
 	// A bare --force-with-lease offers no protection when pushing to a URL (no
 	// remote-tracking refs), so the lease anchor is explicit.
-	lastSeen := lastKnownBranchTip(sctx, branch)
+	lastPublished := lastPublishedHead(sctx, branch)
 	gitRun := func(args ...string) (string, error) { return stepGitRun(sctx, args...) }
-	decision, err := resolveForcePushDecision(gitRun, pushURL, ref, headBeingPushed, lastSeen, sctx.Run.BaseSHA)
+	var operatorSubmitted []string
+	if lastPublished == "" {
+		operatorSubmitted = earlierOperatorSubmissions(sctx, branch)
+	}
+	decision, err := resolveForcePushDecision(gitRun, pushURL, ref, headBeingPushed, lastPublished, sctx.Run.BaseSHA, operatorSubmitted...)
 	if err != nil {
 		return fmt.Errorf("push to %s: %w", pushTarget, err)
 	}
@@ -274,7 +280,7 @@ func runOwnedSubmittedHead(sctx *pipeline.StepContext) string {
 // UpdateRunPublication writes the value only
 // after a verified push and mirror settlement, so it is never an external or
 // newer head, and the upstream push is leased on the same SHA
-// (lastKnownBranchTip). The in-memory run is not the source: publication
+// (lastPublishedHead). The in-memory run is not the source: publication
 // advances only its HeadSHA, so within one executor pass its LastPushedSHA
 // still predates the first push.
 func runOwnedPublishedHead(sctx *pipeline.StepContext) (string, error) {
@@ -457,12 +463,27 @@ func shortObjectID(value string) string {
 	return value
 }
 
-// lastKnownBranchTip returns the commit SHA the pipeline last published to this
+// earlierOperatorSubmissions returns the heads pushed into the gate for this
+// branch before this run. A failed read counts as none, which only makes the
+// content check stricter.
+func earlierOperatorSubmissions(sctx *pipeline.StepContext, branch string) []string {
+	if sctx.DB == nil || sctx.Repo == nil || sctx.Run == nil {
+		return nil
+	}
+	heads, err := sctx.DB.EarlierGatePushHeads(sctx.Repo.ID, branch, sctx.Run.ID)
+	if err != nil {
+		sctx.Log(fmt.Sprintf("warning: could not read earlier submissions of %s: %v", branch, err))
+		return nil
+	}
+	return heads
+}
+
+// lastPublishedHead returns the commit SHA the pipeline last published to this
 // branch: the current run's recorded pushed head, else that of a prior run for
 // the same repo and branch. It returns "" when no publication is recorded.
 // A remote-tracking ref never stands in for one: fetching a head does not mean
 // this run's head carries it.
-func lastKnownBranchTip(sctx *pipeline.StepContext, branch string) string {
+func lastPublishedHead(sctx *pipeline.StepContext, branch string) string {
 	// Publication updates the durable run row after the remote and mirror settle,
 	// but the executor's in-memory run only advances HeadSHA. Reload the current
 	// run first so a later publication leases against the same LastPushedSHA

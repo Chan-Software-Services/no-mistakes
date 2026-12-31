@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/kunchenguid/no-mistakes/internal/config"
+	"github.com/kunchenguid/no-mistakes/internal/db"
 )
 
 // fileAtRef reports whether path exists in the tree at ref in the given repo.
@@ -420,6 +421,131 @@ func TestPushStep_PublishesARewriteWithNoRecordedPublication(t *testing.T) {
 			}
 			if got := gitCmd(t, upstream, "rev-parse", "refs/heads/feature"); got != rewritten {
 				t.Fatalf("upstream feature = %s, want %s", got, rewritten)
+			}
+		})
+	}
+}
+
+// A rewrite of a rewrite, with no publication recorded: the run base is the
+// previous submission only, and the remote still holds what was submitted before
+// it. Only the submitted head of an earlier run that a push into the gate started
+// counts as something the operator has already had.
+func TestPushStep_SecondRewriteWithNoRecordedPublication(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		// unseen adds a commit no run submitted to the remote branch.
+		unseen bool
+		// rerun says how the head of an unmarked later run holds that commit.
+		rerun string
+		// unmarked leaves the earlier runs without the gate push mark.
+		unmarked bool
+		// gone records an earlier submission the repository no longer holds.
+		gone      bool
+		publishes bool
+	}{
+		{name: "remote holds an earlier submission", publishes: true},
+		{name: "remote holds a commit no run submitted", unseen: true},
+		{name: "rerun head holds that commit by fast-forward", unseen: true, rerun: "fast-forward"},
+		{name: "rerun head holds that commit by merge", unseen: true, rerun: "merge"},
+		{name: "earlier runs carry no gate push mark", unmarked: true},
+		{name: "earlier submission is not in the repository", gone: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			upstream, dir, main := unrecordedPublicationRepo(t)
+			gitCmd(t, dir, "checkout", "-b", "feature")
+			commitFile(t, dir, "a.txt", "a\n")
+			first := commitFile(t, dir, "b.txt", "b\n")
+			gitCmd(t, dir, "push", "origin", "feature")
+			remoteHead := first
+			if tc.unseen {
+				other := t.TempDir()
+				gitCmd(t, other, "clone", upstream, ".")
+				gitCmd(t, other, "config", "user.name", "other")
+				gitCmd(t, other, "config", "user.email", "other@test.com")
+				gitCmd(t, other, "checkout", "feature")
+				remoteHead = commitFile(t, other, "other.txt", "other\n")
+				gitCmd(t, other, "push", "origin", "feature")
+			}
+
+			gitCmd(t, dir, "reset", "--soft", main)
+			gitCmd(t, dir, "commit", "-m", "squash")
+			second := gitCmd(t, dir, "rev-parse", "HEAD")
+			if err := os.WriteFile(filepath.Join(dir, "c.txt"), []byte("c\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			gitCmd(t, dir, "add", "-A")
+			gitCmd(t, dir, "commit", "--amend", "-m", "squash and c")
+			third := gitCmd(t, dir, "rev-parse", "HEAD")
+
+			rerunHead := ""
+			switch tc.rerun {
+			case "fast-forward":
+				gitCmd(t, dir, "fetch", "origin", "feature")
+				rerunHead = remoteHead
+			case "merge":
+				gitCmd(t, dir, "fetch", "origin", "feature")
+				gitCmd(t, dir, "checkout", "-b", "rerun", second)
+				gitCmd(t, dir, "merge", "--no-ff", "--no-edit", remoteHead)
+				rerunHead = gitCmd(t, dir, "rev-parse", "HEAD")
+				gitCmd(t, dir, "checkout", "feature")
+			}
+
+			sctx := newTestContext(t, &mockAgent{name: "test"}, dir, second, third, config.Commands{})
+			repo, err := sctx.DB.InsertRepo(dir, "https://github.com/test/repo", "main")
+			if err != nil {
+				t.Fatal(err)
+			}
+			insertRun := func(head, base string, gatePush bool) *db.Run {
+				run, err := sctx.DB.InsertRun(repo.ID, "refs/heads/feature", head, base)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if gatePush {
+					if err := sctx.DB.MarkRunGatePush(run.ID); err != nil {
+						t.Fatal(err)
+					}
+				}
+				return run
+			}
+			submitted := first
+			if tc.gone {
+				submitted = strings.Repeat("1", 40)
+			}
+			insertRun(submitted, main, !tc.unmarked)
+			insertRun(second, first, !tc.unmarked)
+			if rerunHead != "" {
+				insertRun(rerunHead, second, false)
+			}
+			sctx.Repo, sctx.Run = repo, insertRun(third, second, true)
+			sctx.Repo.UpstreamURL = upstream
+
+			outcome, err := (&RebaseStep{}).Execute(sctx)
+			if err != nil {
+				t.Fatalf("rebase step: %v", err)
+			}
+			if outcome != nil && outcome.NeedsApproval {
+				t.Fatalf("unexpected approval from rebase: %s", outcome.Findings)
+			}
+			recordReviewApproval(t, sctx, third)
+
+			_, err = (&PushStep{}).Execute(sctx)
+			got := gitCmd(t, upstream, "rev-parse", "refs/heads/feature")
+			if tc.publishes {
+				if err != nil {
+					t.Fatalf("push step refused a rewrite of the operator's own submissions: %v", err)
+				}
+				if got != third {
+					t.Fatalf("upstream feature = %s, want %s", got, third)
+				}
+				return
+			}
+			if got != remoteHead {
+				t.Fatalf("upstream feature = %s, want %s kept", got, remoteHead)
+			}
+			if err == nil || !strings.Contains(err.Error(), "refusing to force-push") {
+				t.Fatalf("push error = %v, want a refusal", err)
 			}
 		})
 	}
