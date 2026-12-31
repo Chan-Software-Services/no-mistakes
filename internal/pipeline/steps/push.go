@@ -151,8 +151,8 @@ func publishRunHead(sctx *pipeline.StepContext, headBeingPushed, localRefUpdate 
 	}
 
 	// Decide whether force-pushing would discard commits this head does not carry.
-	// A remote still at a recorded publication is safe to replace; with none
-	// recorded, the remote branch's content is checked.
+	// A remote still at the last recorded publication is safe to replace;
+	// otherwise, or with none recorded, the remote branch's content is checked.
 	// A bare --force-with-lease offers no protection when pushing to a URL (no
 	// remote-tracking refs), so the lease anchor is explicit.
 	lastSeen := lastKnownBranchTip(sctx, branch)
