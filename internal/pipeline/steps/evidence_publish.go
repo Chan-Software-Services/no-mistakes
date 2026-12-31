@@ -62,12 +62,14 @@ func publishRunEvidence(sctx *pipeline.StepContext) *evidenceLinks {
 	}
 
 	result, err := evidence.Publish(sctx.Ctx, evidence.Request{
-		RepoDir:   sctx.WorkDir,
-		PushURL:   resolvePushURL(sctx),
-		Branch:    sctx.Config.Test.Evidence.Branch,
-		Dir:       sctx.Config.Test.Evidence.Dir,
-		Segments:  segments,
-		SourceDir: sourceDir,
+		RepoDir: remoteGitDir(sctx),
+		// The run's identity is in the worktree's own config.
+		IdentityDir: sctx.WorkDir,
+		PushURL:     resolvePushURL(sctx),
+		Branch:      sctx.Config.Test.Evidence.Branch,
+		Dir:         sctx.Config.Test.Evidence.Dir,
+		Segments:    segments,
+		SourceDir:   sourceDir,
 		// The review conversation lives in this same directory but is NOT test
 		// evidence and must never be published: the operator's questions and
 		// answers would land on the orphan branch verbatim and permanently,

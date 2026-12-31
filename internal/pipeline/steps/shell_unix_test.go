@@ -11,20 +11,22 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/kunchenguid/no-mistakes/internal/launcher"
 )
 
-// TestRunShellCommandWithEnv_KillsGrandchildOnCancel is a regression test for
-// orphan subprocesses on cancellation. runShellCommandWithEnv must kill the
-// whole process group when its context is cancelled, not just the direct
+// TestRunShellCommandWithProcessEnv_KillsGrandchildOnCancel is a regression test for
+// orphan subprocesses on cancellation. runShellCommandWithProcessEnv must kill
+// the whole process group when its context is cancelled, not just the direct
 // shell child. Without Setpgid + cmd.Cancel, exec.CommandContext SIGKILLs only
 // the shell parent and a backgrounded grandchild (e.g. a test runner's worker
 // process) survives, keeps running, and holds the worktree locked so the next
 // run on the same branch cannot proceed.
 //
-// This test fails if shellenv.ConfigureShellCommand is removed from
-// runShellCommandWithEnv: the heartbeat keeps advancing and the PID is never
+// This test fails if shellenv.ConfigureCooperativeShellCommand is removed from
+// runShellCommandWithProcessEnv: the heartbeat keeps advancing and the PID is never
 // reaped within the window.
-func TestRunShellCommandWithEnv_KillsGrandchildOnCancel(t *testing.T) {
+func TestRunShellCommandWithProcessEnv_KillsGrandchildOnCancel(t *testing.T) {
 	dir := t.TempDir()
 	heartbeat := filepath.Join(dir, "tick")
 	pidFile := filepath.Join(dir, "grandchild.pid")
@@ -42,7 +44,7 @@ func TestRunShellCommandWithEnv_KillsGrandchildOnCancel(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		_, _, _ = runShellCommandWithEnv(ctx, dir, nil, script)
+		_, _, _ = runShellCommandWithProcessEnv(ctx, dir, nil, launcher.Run{}, script)
 	}()
 
 	grandchild := waitForIntFile(t, pidFile, 5*time.Second)
@@ -66,22 +68,22 @@ func TestRunShellCommandWithEnv_KillsGrandchildOnCancel(t *testing.T) {
 	select {
 	case <-done:
 	case <-time.After(5 * time.Second):
-		t.Fatal("runShellCommandWithEnv did not return within 5s of cancel")
+		t.Fatal("runShellCommandWithProcessEnv did not return within 5s of cancel")
 	}
 }
 
-// TestRunShellCommandWithEnv_ReapsGrandchildOnCleanExit is the clean-exit
+// TestRunShellCommandWithProcessEnv_ReapsGrandchildOnCleanExit is the clean-exit
 // counterpart to the cancellation test above, and the configured-test-command
 // face of the daemon-crash bug. A `commands.test` like "npm test" shells out and
 // can leave a worker pool alive after the shell exits 0. cmd.Cancel only reaps
 // the group on cancellation, so on a normal exit those workers leaked; across
 // runs they accumulate until the host is out of memory and the OS SIGKILLs the
-// daemon. runShellCommandWithEnv now defers shellenv.TerminateShellCommandGroup,
-// so the group is reaped on the success path too.
+// daemon. shellenv.CombinedOutputShellCommand, which runs the command, reaps the
+// group on the success path too.
 //
-// This test fails if that defer is removed: the heartbeat keeps advancing and
+// This test fails if that reap is removed: the heartbeat keeps advancing and
 // the grandchild is never reaped after the command returns.
-func TestRunShellCommandWithEnv_ReapsGrandchildOnCleanExit(t *testing.T) {
+func TestRunShellCommandWithProcessEnv_ReapsGrandchildOnCleanExit(t *testing.T) {
 	dir := t.TempDir()
 	heartbeat := filepath.Join(dir, "tick")
 	pidFile := filepath.Join(dir, "grandchild.pid")
@@ -93,8 +95,8 @@ func TestRunShellCommandWithEnv_ReapsGrandchildOnCleanExit(t *testing.T) {
 		"; sleep 0.1; i=$((i+1)); done ) >/dev/null 2>&1 & echo $! > " + pidFile + "; exit 0"
 
 	ctx := context.Background()
-	if _, _, err := runShellCommandWithEnv(ctx, dir, nil, script); err != nil {
-		t.Fatalf("runShellCommandWithEnv: %v", err)
+	if _, _, err := runShellCommandWithProcessEnv(ctx, dir, nil, launcher.Run{}, script); err != nil {
+		t.Fatalf("runShellCommandWithProcessEnv: %v", err)
 	}
 
 	grandchild := waitForIntFile(t, pidFile, 5*time.Second)

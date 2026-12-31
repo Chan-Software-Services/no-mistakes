@@ -236,6 +236,23 @@ This means a local default branch ahead of `origin/<default_branch>` is a strict
 Push the default branch to `origin` if those commits belong in the shared base, or rebuild the feature branch from `origin/<default_branch>` to remove the unrelated work before running the gate again.
 Approve the finding only when you have confirmed the local default-branch work belongs in the delivery branch.
 
+## `command_launcher ... did not start`
+
+A run fails with `command_launcher "<path>" in the machine's global config did not start "<program>": <reason>`.
+The machine's global config sets [`command_launcher`](/no-mistakes/reference/global-config/#command_launcher), and that program did not start a project command or a git command of the run's worktree.
+Nothing runs without it.
+
+Fix what `<reason>` names:
+
+- `no such file`: install the launcher at that path, or correct the path in the global config.
+- `not an executable file`: the path must be a regular file with an execute bit.
+- A reason ending in `exec format error`: a launcher script needs a `#!` first line.
+- `exit status 125: <line>`: the launcher ran and started nothing, and `<line>` is the last line it printed.
+  A project command that itself exits 125 is reported this way too, so have it exit with another status.
+
+Then start the run again with [`no-mistakes rerun`](/no-mistakes/reference/cli/#no-mistakes-rerun).
+To run without a launcher, remove the key first.
+
 ## `git push no-mistakes` doesn't start a pipeline
 
 Symptom: push succeeds but `no-mistakes` shows no active run.
@@ -276,6 +293,32 @@ Both receive hooks talk to the daemon over `~/.no-mistakes/socket`. If the daemo
 
 If the gate is older, re-running `no-mistakes init` or restarting the daemon also reapplies hook-path isolation when Git supports `config --worktree`.
 That protects the gate hook if a tool such as Husky wrote `core.hookspath` into shared git config from inside a linked worktree. [Crash recovery](/no-mistakes/concepts/daemon/#crash-recovery) owns the gate validation and migration rules used during restart.
+
+## A gate has no branches after running an older no-mistakes
+
+Symptom: a gate that had branches shows none, after an older no-mistakes version ran `init` on it.
+
+The gate keeps its refs in Git's reftable format, and the older version's `init` removes the setting that says so.
+The refs are still there, but Git no longer reads them.
+
+Restart the daemon with the newer version:
+
+```sh
+no-mistakes daemon restart
+```
+
+Its start restores the setting, and drops the refs that the older version wrote in between.
+None of those is a branch, since the older version cannot write one there.
+The restart is refused while runs are active.
+Running `no-mistakes init` with the newer version in that repository repairs that gate too, without a restart.
+
+## git cannot read the gate: unknown repository extension refstorage
+
+Symptom: Git stops on a gate with an error about the repository extension `refstorage`.
+
+The Git in use is older than 2.45 and cannot read a gate that keeps its refs in the reftable format.
+No-mistakes checks only the Git it runs itself, so this can also be the Git that serves your own push or fetch by the gate's path, or one that a project command brings.
+Use Git 2.45 or newer there.
 
 ## PR step is skipped
 

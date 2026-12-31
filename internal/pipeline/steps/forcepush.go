@@ -9,8 +9,7 @@ import (
 )
 
 // gitRunner runs a git subcommand and returns trimmed stdout. Callers bind it
-// to the right working directory and environment (git.Run for the push step,
-// stepGitRun for the CI step so test env overrides apply).
+// to the right directory and environment: publishRunHead binds stepGateGitRun.
 type gitRunner func(args ...string) (string, error)
 
 // forcePushDecision describes how to push a head to a remote branch safely.
@@ -126,9 +125,8 @@ func lsRemoteSHA(gitRun gitRunner, remote, ref string) (string, error) {
 // remoteCommitsNotIncorporated returns the commits reachable from remoteSHA
 // that are not reachable from newHeadSHA or from any of the known commits, and
 // whose changes newHeadSHA does not carry (by patch-id, in a commit beyond the
-// known ones or baseTip). It first fetches the remote branch tip into FETCH_HEAD
-// so the commits are available locally for the comparison, without disturbing
-// remote-tracking refs.
+// known ones or baseTip). It first fetches the remote branch tip's objects for
+// the comparison, writing neither FETCH_HEAD nor a remote-tracking ref.
 //
 // Using --cherry-pick (patch-id equivalence) rather than a plain ancestry check
 // is what makes this correct across an operator's own rebase: a clean rebase
@@ -149,7 +147,7 @@ func lsRemoteSHA(gitRun gitRunner, remote, ref string) (string, error) {
 // carried when replayedCommits finds it.
 func remoteCommitsNotIncorporated(gitRun gitRunner, pushURL, ref, newHeadSHA, remoteSHA, baseTip string, known []string) ([]string, error) {
 	branch := strings.TrimPrefix(ref, "refs/heads/")
-	if _, err := gitRun("fetch", "--no-tags", pushURL, "refs/heads/"+branch); err != nil {
+	if _, err := gitRun("fetch", "--no-tags", "--no-write-fetch-head", pushURL, "refs/heads/"+branch); err != nil {
 		return nil, fmt.Errorf("fetch remote branch: %w", err)
 	}
 	args := []string{"rev-list", "--cherry-pick", "--right-only", newHeadSHA + "..." + remoteSHA}

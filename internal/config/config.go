@@ -18,6 +18,7 @@ import (
 
 	"github.com/kunchenguid/no-mistakes/internal/agentcfg"
 	"github.com/kunchenguid/no-mistakes/internal/evidence"
+	"github.com/kunchenguid/no-mistakes/internal/nofollow"
 	"github.com/kunchenguid/no-mistakes/internal/types"
 	"github.com/kunchenguid/no-mistakes/internal/winproc"
 	"github.com/kunchenguid/no-mistakes/internal/worktrees"
@@ -137,11 +138,15 @@ const (
 
 // GlobalConfig represents ~/.no-mistakes/config.yaml.
 type GlobalConfig struct {
-	SourceYAML           []byte              `yaml:"-"`
-	Agent                types.AgentName     `yaml:"agent"`
-	Agents               []types.AgentName   `yaml:"-"`
-	ACPXPath             string              `yaml:"acpx_path"`
-	ForgejoAXIPath       string              `yaml:"forgejo_axi_path"`
+	SourceYAML     []byte            `yaml:"-"`
+	Agent          types.AgentName   `yaml:"agent"`
+	Agents         []types.AgentName `yaml:"-"`
+	ACPXPath       string            `yaml:"acpx_path"`
+	ForgejoAXIPath string            `yaml:"forgejo_axi_path"`
+	// CommandLauncher is command_launcher: the absolute path of the program
+	// that project commands start through, or "" to start them directly.
+	// Global-only: a repository must not choose what starts its commands.
+	CommandLauncher      string              `yaml:"-"`
 	ACPRegistryOverrides map[string]string   `yaml:"acp_registry_overrides"`
 	AgentPathOverride    map[string]string   `yaml:"agent_path_override"`
 	AgentArgsOverride    map[string][]string `yaml:"agent_args_override"`
@@ -222,6 +227,7 @@ type globalConfigRaw struct {
 	Agent                   agentList                    `yaml:"agent"`
 	ACPXPath                string                       `yaml:"acpx_path"`
 	ForgejoAXIPath          string                       `yaml:"forgejo_axi_path"`
+	CommandLauncher         yaml.Node                    `yaml:"command_launcher"`
 	ACPRegistryOverrides    map[string]string            `yaml:"acp_registry_overrides"`
 	AgentPathOverride       map[string]string            `yaml:"agent_path_override"`
 	AgentArgsOverride       map[string][]string          `yaml:"agent_args_override"`
@@ -689,6 +695,7 @@ type Config struct {
 	Agents                []types.AgentName
 	ACPXPath              string
 	ForgejoAXIPath        string
+	CommandLauncher       string
 	ACPRegistryOverrides  map[string]string
 	AgentPathOverride     map[string]string
 	AgentArgsOverride     map[string][]string
@@ -1208,6 +1215,12 @@ session_reuse: true
 # Log level for daemon output
 # Options: debug, info, warn, error
 log_level: info
+
+# A program of yours that starts the project commands and the git of a run's
+# worktree, without forge and git logins in its environment (optional, global
+# only, one absolute path, not on Windows). The docs of the global config give
+# the contract it must meet.
+# command_launcher: /opt/example/bin/start-command
 
 # Override native agent binary paths (optional)
 # agent_path_override:
@@ -2213,6 +2226,25 @@ func LoadGlobal(path string) (*GlobalConfig, error) {
 	return LoadGlobalFromBytes(data)
 }
 
+// parseCommandLauncher reads command_launcher. A nil value is an absent key; a
+// written value must name one absolute path, so that a typo never turns into
+// commands starting directly.
+func parseCommandLauncher(value *string, goos string) (string, error) {
+	if value == nil {
+		return "", nil
+	}
+	path := strings.TrimSpace(*value)
+	switch {
+	case path == "":
+		return "", errors.New("invalid command_launcher: must not be empty; remove the key to start commands directly")
+	case goos == "windows":
+		return "", errors.New("invalid command_launcher: not supported on Windows")
+	case !filepath.IsAbs(path):
+		return "", fmt.Errorf("invalid command_launcher %q: must be an absolute path", path)
+	}
+	return path, nil
+}
+
 func LoadGlobalFromBytes(data []byte) (*GlobalConfig, error) {
 	cfg := DefaultGlobalConfig()
 	cfg.SourceYAML = append([]byte(nil), data...)
@@ -2247,6 +2279,20 @@ func LoadGlobalFromBytes(data []byte) (*GlobalConfig, error) {
 	if raw.ForgejoAXIPath != "" {
 		cfg.ForgejoAXIPath = raw.ForgejoAXIPath
 	}
+	// A node, not a *string: yaml leaves a pointer nil for a key written with no
+	// value, which would read as an absent key.
+	var writtenLauncher *string
+	if !raw.CommandLauncher.IsZero() {
+		writtenLauncher = new(string)
+		if err := raw.CommandLauncher.Decode(writtenLauncher); err != nil {
+			return nil, fmt.Errorf("parse global config: %w", err)
+		}
+	}
+	launcher, err := parseCommandLauncher(writtenLauncher, runtime.GOOS)
+	if err != nil {
+		return nil, err
+	}
+	cfg.CommandLauncher = launcher
 	if raw.ACPRegistryOverrides != nil {
 		cfg.ACPRegistryOverrides = raw.ACPRegistryOverrides
 	}
@@ -2511,6 +2557,20 @@ func LoadRepo(dir string) (*RepoConfig, error) {
 		return nil, fmt.Errorf("read repo config: %w", err)
 	}
 
+	return parseRepoConfig(data)
+}
+
+// LoadRepoInWorktree is LoadRepo for a run's worktree. It takes no content from
+// outside the worktree: a .no-mistakes.yaml that links to a file outside it is
+// an error. A link to a file that is not there is read as no file.
+func LoadRepoInWorktree(worktree string) (*RepoConfig, error) {
+	data, err := nofollow.ReadInside(worktree, ".no-mistakes.yaml")
+	if errors.Is(err, fs.ErrNotExist) {
+		return &RepoConfig{}, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read repo config: %w", err)
+	}
 	return parseRepoConfig(data)
 }
 
@@ -3287,6 +3347,7 @@ func merge(global *GlobalConfig, repo *RepoConfig, override *RepositoryOverride)
 		Agents:                copyAgents(global.Agents),
 		ACPXPath:              global.ACPXPath,
 		ForgejoAXIPath:        global.ForgejoAXIPath,
+		CommandLauncher:       global.CommandLauncher,
 		ACPRegistryOverrides:  global.ACPRegistryOverrides,
 		AgentPathOverride:     global.AgentPathOverride,
 		AgentArgsOverride:     global.AgentArgsOverride,

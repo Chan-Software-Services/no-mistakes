@@ -152,6 +152,7 @@ func startColdDetachedFixture(t *testing.T, gateCount int, delayedGit bool) time
 		fmt.Sprintf("gate_count=%d", gateCount),
 		"phase=stale_runs",
 		"phase=worktree_cleanup",
+		"phase=gate_ref_format",
 		"phase=ipc_bind",
 		"phase=ipc_health",
 		"msg=\"daemon ready\"",

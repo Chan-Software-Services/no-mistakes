@@ -1,8 +1,10 @@
 package evidence
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path"
@@ -11,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/kunchenguid/no-mistakes/internal/git"
+	"github.com/kunchenguid/no-mistakes/internal/nofollow"
 	"github.com/kunchenguid/no-mistakes/internal/safeurl"
 )
 
@@ -37,6 +40,10 @@ type Request struct {
 	// checked out, so a detached HEAD or a shallow clone is fine - the orphan
 	// branch shares no history with the shallow code branches.
 	RepoDir string
+	// IdentityDir is where user.name and user.email are read for the commit,
+	// for a caller whose identity is in a worktree's own config, which RepoDir
+	// does not read. Empty means RepoDir.
+	IdentityDir string
 	// PushURL is the remote the evidence branch is pushed to. It is the same
 	// target the pipeline pushes the code branch to, so fork contributions
 	// keep their evidence in the fork the PR head lives in.
@@ -105,7 +112,7 @@ func Publish(ctx context.Context, req Request) (*Result, error) {
 	}
 
 	dir := normalizeInBranchDir(req.Dir, req.Segments)
-	files, err := collectFiles(req.SourceDir, req.ExcludeDirs)
+	files, err := collectFiles(ctx, req.RepoDir, req.SourceDir, req.ExcludeDirs)
 	if err != nil {
 		return nil, err
 	}
@@ -160,11 +167,7 @@ func publishOnce(ctx context.Context, req Request, branch, dir string, files []c
 	published := make([]string, 0, len(files))
 	for _, file := range files {
 		inBranch := path.Join(dir, file.Rel)
-		blob, err := git.RunWithEnv(ctx, req.RepoDir, env, "hash-object", "-w", "--", file.Abs)
-		if err != nil {
-			return nil, fmt.Errorf("hash evidence file %s: %w", file.Rel, err)
-		}
-		if err := addToIndex(ctx, req.RepoDir, env, file.Mode, blob, inBranch); err != nil {
+		if err := addToIndex(ctx, req.RepoDir, env, file.Mode, file.Blob, inBranch); err != nil {
 			return nil, err
 		}
 		published = append(published, file.Rel)
@@ -185,7 +188,7 @@ func publishOnce(ctx context.Context, req Request, branch, dir string, files []c
 		}
 	}
 
-	commit, err := commitTree(ctx, req.RepoDir, tree, tip, req.Message)
+	commit, err := commitTree(ctx, req, tree, tip)
 	if err != nil {
 		return nil, err
 	}
@@ -207,7 +210,7 @@ func remoteTip(ctx context.Context, repoDir, pushURL, branch string) (string, er
 	if strings.TrimSpace(out) == "" {
 		return "", nil
 	}
-	if _, err := git.Run(ctx, repoDir, "fetch", "--no-tags", "--force", pushURL, "+refs/heads/"+branch+":"+fetchRef); err != nil {
+	if _, err := git.Run(ctx, repoDir, "fetch", "--no-tags", "--no-write-fetch-head", "--force", pushURL, "+refs/heads/"+branch+":"+fetchRef); err != nil {
 		return "", fmt.Errorf("fetch evidence branch %s: %w", branch, err)
 	}
 	sha, err := git.Run(ctx, repoDir, "rev-parse", "--verify", fetchRef+"^{commit}")
@@ -250,9 +253,13 @@ func addToIndex(ctx context.Context, repoDir string, env []string, mode, blob, i
 // commitTree builds the evidence commit. The identity falls back to a
 // no-mistakes author when the repository configures none, so publishing never
 // fails on "unable to auto-detect email address".
-func commitTree(ctx context.Context, repoDir, tree, parent, message string) (string, error) {
-	name := configuredIdentity(ctx, repoDir, "user.name", "no-mistakes")
-	email := configuredIdentity(ctx, repoDir, "user.email", "no-mistakes@localhost")
+func commitTree(ctx context.Context, req Request, tree, parent string) (string, error) {
+	identityDir := req.IdentityDir
+	if identityDir == "" {
+		identityDir = req.RepoDir
+	}
+	name := configuredIdentity(ctx, identityDir, "user.name", "no-mistakes")
+	email := configuredIdentity(ctx, identityDir, "user.email", "no-mistakes@localhost")
 	env := []string{
 		"GIT_AUTHOR_NAME=" + name,
 		"GIT_AUTHOR_EMAIL=" + email,
@@ -263,11 +270,12 @@ func commitTree(ctx context.Context, repoDir, tree, parent, message string) (str
 	if parent != "" {
 		args = append(args, "-p", parent)
 	}
+	message := req.Message
 	if strings.TrimSpace(message) == "" {
 		message = "no-mistakes: test evidence"
 	}
 	args = append(args, "-m", message)
-	commit, err := git.RunWithEnv(ctx, repoDir, env, args...)
+	commit, err := git.RunWithEnv(ctx, req.RepoDir, env, args...)
 	if err != nil {
 		return "", fmt.Errorf("create evidence commit: %w", err)
 	}
@@ -296,9 +304,48 @@ func isPushRace(err error) bool {
 }
 
 type collectedFile struct {
-	Abs  string
 	Rel  string
 	Mode string
+	Blob string
+	Size int64
+}
+
+// collectFile reads the evidence file called name in evidenceDir and stores it
+// as a blob in repoDir, and reports false for one that is gone or may not be
+// published. It reads the file once, so the bytes judged are the bytes
+// published, and refuses a name that is a link or leads out of evidenceDir.
+func collectFile(ctx context.Context, repoDir string, evidenceDir *os.Root, name string) (collectedFile, bool, error) {
+	base := filepath.Base(name)
+	file, info, err := nofollow.OpenFile(evidenceDir, name)
+	if os.IsNotExist(err) {
+		return collectedFile{}, false, nil
+	}
+	if err != nil {
+		return collectedFile{}, false, fmt.Errorf("read evidence file %s: %w", base, err)
+	}
+	defer file.Close()
+	if info.Size() > MaxFileBytes {
+		return collectedFile{}, false, fmt.Errorf("evidence file %s is %d bytes, over the %d byte limit", base, info.Size(), MaxFileBytes)
+	}
+	data, err := io.ReadAll(io.LimitReader(file, MaxFileBytes+1))
+	if err != nil {
+		return collectedFile{}, false, fmt.Errorf("read evidence file %s: %w", base, err)
+	}
+	if int64(len(data)) > MaxFileBytes {
+		return collectedFile{}, false, fmt.Errorf("evidence file %s is over the %d byte limit", base, MaxFileBytes)
+	}
+	if !IsPublishableText(base, bytes.NewReader(data)) {
+		return collectedFile{}, false, nil
+	}
+	blob, err := git.RunWithInput(ctx, repoDir, string(data), "hash-object", "-w", "--stdin")
+	if err != nil {
+		return collectedFile{}, false, fmt.Errorf("hash evidence file %s: %w", base, err)
+	}
+	mode := "100644"
+	if info.Mode()&0o111 != 0 {
+		mode = "100755"
+	}
+	return collectedFile{Rel: filepath.ToSlash(name), Mode: mode, Blob: blob, Size: int64(len(data))}, true, nil
 }
 
 // collectFiles lists the publishable files under root in a deterministic
@@ -319,10 +366,18 @@ type collectedFile struct {
 // that fails the content check before it is counted. So no image or video of
 // the work leaves the machine by this branch, in a file of its own or inside
 // an archive, a report or a note.
-func collectFiles(root string, exclude []string) ([]collectedFile, error) {
+func collectFiles(ctx context.Context, repoDir, root string, exclude []string) ([]collectedFile, error) {
 	if strings.TrimSpace(root) == "" {
 		return nil, nil
 	}
+	evidenceDir, err := nofollow.Open(root)
+	if os.IsNotExist(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer evidenceDir.Close()
 	excluded := make(map[string]bool, len(exclude))
 	for _, name := range exclude {
 		if name = strings.Trim(strings.TrimSpace(name), "/"); name != "" {
@@ -331,7 +386,7 @@ func collectFiles(root string, exclude []string) ([]collectedFile, error) {
 	}
 	var files []collectedFile
 	var total int64
-	err := filepath.WalkDir(root, func(p string, d os.DirEntry, err error) error {
+	err = filepath.WalkDir(root, func(p string, d os.DirEntry, err error) error {
 		if err != nil {
 			if os.IsNotExist(err) {
 				return nil
@@ -347,39 +402,22 @@ func collectFiles(root string, exclude []string) ([]collectedFile, error) {
 		if !d.Type().IsRegular() || !HasPublishableTextType(d.Name()) {
 			return nil
 		}
-		info, err := d.Info()
-		if err != nil {
-			return nil
-		}
-		if info.Size() > MaxFileBytes {
-			return fmt.Errorf("evidence file %s is %d bytes, over the %d byte limit", d.Name(), info.Size(), MaxFileBytes)
-		}
-		file, err := os.Open(p)
-		if err != nil {
-			return fmt.Errorf("read evidence file %s: %w", d.Name(), err)
-		}
-		publishable := IsPublishableText(d.Name(), file)
-		_ = file.Close()
-		if !publishable {
-			return nil
-		}
-		total += info.Size()
-		if total > maxTotalBytes {
-			return fmt.Errorf("evidence exceeds the %d byte publication limit", maxTotalBytes)
-		}
 		rel, relErr := filepath.Rel(root, p)
 		if relErr != nil {
 			return nil
 		}
-		slashed := filepath.ToSlash(rel)
-		if !safeInBranchPath(slashed) {
+		file, ok, err := collectFile(ctx, repoDir, evidenceDir, rel)
+		if err != nil || !ok {
+			return err
+		}
+		total += file.Size
+		if total > maxTotalBytes {
+			return fmt.Errorf("evidence exceeds the %d byte publication limit", maxTotalBytes)
+		}
+		if !safeInBranchPath(file.Rel) {
 			return nil
 		}
-		mode := "100644"
-		if info.Mode()&0o111 != 0 {
-			mode = "100755"
-		}
-		files = append(files, collectedFile{Abs: p, Rel: slashed, Mode: mode})
+		files = append(files, file)
 		if len(files) > maxFiles {
 			return fmt.Errorf("evidence has more than %d files", maxFiles)
 		}

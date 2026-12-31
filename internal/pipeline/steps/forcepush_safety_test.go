@@ -1,6 +1,7 @@
 package steps
 
 import (
+	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -9,6 +10,8 @@ import (
 
 	"github.com/kunchenguid/no-mistakes/internal/config"
 	"github.com/kunchenguid/no-mistakes/internal/db"
+	"github.com/kunchenguid/no-mistakes/internal/git"
+	"github.com/kunchenguid/no-mistakes/internal/pipeline"
 	"github.com/kunchenguid/no-mistakes/internal/types"
 )
 
@@ -325,6 +328,32 @@ func commitUpstream(t *testing.T, upstream, branch, name, content string) string
 	return head
 }
 
+// runFromGate moves the step into a run worktree carved from a gate, where the
+// daemon runs it: the gate holds dir's objects, branches and tracking refs, and
+// its origin is upstream.
+func runFromGate(t *testing.T, sctx *pipeline.StepContext, dir, upstream string) {
+	t.Helper()
+	ctx := context.Background()
+	gate := filepath.Join(t.TempDir(), "gate.git")
+	if err := git.InitBare(ctx, gate); err != nil {
+		t.Fatal(err)
+	}
+	// Every submitted head stays in a gate, on a branch or not.
+	objects := filepath.Join(dir, ".git", "objects") + "\n"
+	if err := os.WriteFile(filepath.Join(gate, "objects", "info", "alternates"), []byte(objects), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitCmd(t, gate, "fetch", "--no-tags", dir, "+refs/heads/*:refs/heads/*", "+refs/remotes/origin/*:refs/remotes/origin/*")
+	gitCmd(t, gate, "remote", "add", "origin", upstream)
+	gitCmd(t, gate, "config", "user.name", "test")
+	gitCmd(t, gate, "config", "user.email", "test@test.com")
+	workDir := filepath.Join(t.TempDir(), "run")
+	if err := git.WorktreeAdd(ctx, gate, workDir, sctx.Run.HeadSHA); err != nil {
+		t.Fatal(err)
+	}
+	sctx.WorkDir, sctx.GateDir = workDir, gate
+}
+
 // A run on the base branch integrates nothing, so the head its Rebase step
 // fetched there is not one its own head contains.
 func TestPushStep_ChecksBaseBranchContentWithNoRecordedPublication(t *testing.T) {
@@ -336,6 +365,7 @@ func TestPushStep_ChecksBaseBranchContentWithNoRecordedPublication(t *testing.T)
 	sctx := newTestContextWithDBRecords(t, &mockAgent{name: "test"}, dir, base, submitted, config.Commands{})
 	sctx.Repo.UpstreamURL = upstream
 	sctx.Run.Branch = "refs/heads/main"
+	runFromGate(t, sctx, dir, upstream)
 
 	outcome, err := (&RebaseStep{}).Execute(sctx)
 	if err != nil {
@@ -344,7 +374,7 @@ func TestPushStep_ChecksBaseBranchContentWithNoRecordedPublication(t *testing.T)
 	if outcome != nil && outcome.NeedsApproval {
 		t.Fatalf("unexpected approval from rebase: %s", outcome.Findings)
 	}
-	recordReviewApproval(t, sctx, gitCmd(t, dir, "rev-parse", "HEAD"))
+	recordReviewApproval(t, sctx, gitCmd(t, sctx.WorkDir, "rev-parse", "HEAD"))
 
 	_, err = (&PushStep{}).Execute(sctx)
 	if got := gitCmd(t, upstream, "rev-parse", "refs/heads/main"); got != remoteHead {
@@ -366,6 +396,7 @@ func TestPushStep_ChecksRemoteContentAfterConflictGateWithNoRecordedPublication(
 
 	sctx := newTestContextWithDBRecords(t, &mockAgent{name: "test"}, dir, base, submitted, config.Commands{})
 	sctx.Repo.UpstreamURL = upstream
+	runFromGate(t, sctx, dir, upstream)
 
 	outcome, err := (&RebaseStep{}).Execute(sctx)
 	if err != nil {
@@ -374,7 +405,7 @@ func TestPushStep_ChecksRemoteContentAfterConflictGateWithNoRecordedPublication(
 	if outcome == nil || !outcome.NeedsApproval {
 		t.Fatalf("rebase outcome = %+v, want the conflict gate", outcome)
 	}
-	recordReviewApproval(t, sctx, gitCmd(t, dir, "rev-parse", "HEAD"))
+	recordReviewApproval(t, sctx, gitCmd(t, sctx.WorkDir, "rev-parse", "HEAD"))
 
 	_, err = (&PushStep{}).Execute(sctx)
 	if got := gitCmd(t, upstream, "rev-parse", "refs/heads/feature"); got != remoteHead {
@@ -408,6 +439,7 @@ func TestPushStep_PublishesARewriteWithNoRecordedPublication(t *testing.T) {
 
 			sctx := newTestContextWithDBRecords(t, &mockAgent{name: "test"}, dir, previous, rewritten, config.Commands{})
 			sctx.Repo.UpstreamURL = upstream
+			runFromGate(t, sctx, dir, upstream)
 
 			outcome, err := (&RebaseStep{}).Execute(sctx)
 			if err != nil {
@@ -532,6 +564,7 @@ func TestPushStep_SecondRewriteWithNoRecordedPublication(t *testing.T) {
 			}
 			sctx.Repo, sctx.Run = repo, insertRun(third, second, true)
 			sctx.Repo.UpstreamURL = upstream
+			runFromGate(t, sctx, dir, upstream)
 
 			outcome, err := (&RebaseStep{}).Execute(sctx)
 			if err != nil {
@@ -649,6 +682,7 @@ func TestPushStep_PublishesAnAmendOfReplayedRemoteCommits(t *testing.T) {
 			insertRun(submitted, main)
 			sctx.Repo, sctx.Run = repo, insertRun(head, submitted)
 			sctx.Repo.UpstreamURL = upstream
+			runFromGate(t, sctx, dir, upstream)
 
 			if tc.skipped {
 				sctx.Run.PRBaseBranch = &baseBranch

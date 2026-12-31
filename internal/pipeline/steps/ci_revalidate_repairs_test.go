@@ -28,7 +28,6 @@ type ciRepairFixture struct {
 	dir      string
 	upstream string
 	headSHA  string
-	gateDir  string
 	logs     *[]string
 }
 
@@ -99,7 +98,7 @@ func newCIRepairFixture(t *testing.T, revalidate bool, agentAction func(workDir 
 
 	logs := &[]string{}
 	sctx.Log = func(s string) { *logs = append(*logs, s) }
-	return &ciRepairFixture{sctx: sctx, dir: dir, upstream: upstream, headSHA: headSHA, gateDir: sctx.GateDir, logs: logs}
+	return &ciRepairFixture{sctx: sctx, dir: dir, upstream: upstream, headSHA: headSHA, logs: logs}
 }
 
 // run drives the monitor until it returns or the poll budget is spent.
@@ -306,14 +305,16 @@ func TestCIStep_AgentCommittedRepairFollowsThePolicy(t *testing.T) {
 // Nothing is recorded until every part succeeds, so the failure is simply
 // something the next fix attempt re-enters and completes.
 func TestCIStep_PartialPublicationRecordsNothing(t *testing.T) {
-	t.Parallel()
 	f := newCIRepairFixture(t, false, nil)
 	writeCIFix(f.dir)
-	brokenGate := filepath.Join(t.TempDir(), "invalid-gate")
-	if err := os.MkdirAll(brokenGate, 0o755); err != nil {
+	// A held ref lock makes the mirror update fail, and only that.
+	lock := filepath.Join(setupGateMirror(t, f.sctx), "refs", "heads", "feature.lock")
+	if err := os.MkdirAll(filepath.Dir(lock), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	f.sctx.GateDir = brokenGate
+	if err := os.WriteFile(lock, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
 
 	repair, err := (&CIStep{}).commitRepair(f.sctx, "repair the failing check")
 	if err == nil {
@@ -340,7 +341,9 @@ func TestCIStep_PartialPublicationRecordsNothing(t *testing.T) {
 
 	// With a working gate the same path completes, and the no-op push over the
 	// already-pushed head is not an obstacle.
-	f.sctx.GateDir = f.gateDir
+	if err := os.Remove(lock); err != nil {
+		t.Fatal(err)
+	}
 	repair, err = (&CIStep{}).commitRepair(f.sctx, "repair the failing check")
 	if err != nil {
 		t.Fatalf("the next attempt did not complete the publication: %v\nlog:\n%s", err, f.log())

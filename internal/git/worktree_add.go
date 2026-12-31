@@ -8,6 +8,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strconv"
+
+	"github.com/kunchenguid/no-mistakes/internal/nofollow"
 )
 
 // newWorktreeStaging is the directory, beside the repository's worktrees
@@ -35,8 +37,8 @@ const maxWorktreesDirRecreations = 100
 // WorktreeAdd creates a worktree of the repository at repoDir at wtPath, its
 // HEAD detached at the commit rev names (a SHA, a branch name or a full ref).
 //
-// On a repository whose refs are in the files format it does not run
-// `git worktree add`, which builds the admin entry worktrees/<id> in place,
+// On a repository whose refs are in the files or the reftable format it does not
+// run `git worktree add`, which builds the admin entry worktrees/<id> in place,
 // one file at a time, while other git processes may be walking the
 // repository's worktrees. Git writes the entry's gitdir file, which makes every
 // reader look at the entry, before its commondir, and a reader in between - a
@@ -59,8 +61,9 @@ const maxWorktreesDirRecreations = 100
 //
 // So the entry is staged under newWorktreeStaging, holding the lock file, its
 // commondir, its HEAD and its future gitdir file (worktreeAdminGitdirPending),
-// renamed into worktrees/, checked out through its named git directory, then
-// listed by renaming gitdir.pending to gitdir, and unlocked.
+// with its own ref stack on a reftable repository (stageRefs), renamed into
+// worktrees/, checked out through its named git directory, then listed by
+// renaming gitdir.pending to gitdir, and unlocked.
 //
 // A wtPath that exists and is not an empty directory is refused untouched. A
 // creation that fails part way, a cancelled context included, undoes what it
@@ -69,19 +72,19 @@ const maxWorktreesDirRecreations = 100
 // its working directory, which also takes the unlisted entry, or by that
 // removal's sweep once it is older than creatingWorktreeGrace.
 //
-// On a repository in another ref format (extensions.refstorage), whose HEAD
-// cannot be written as a file, it runs `git worktree add --detach`, and the
-// two windows above stay open there.
+// On a repository in any other ref format (extensions.refstorage), whose HEAD it
+// does not know how to write, it runs `git worktree add --detach`, and the two
+// windows above stay open there.
 func WorktreeAdd(ctx context.Context, repoDir, wtPath, rev string) error {
 	format, err := Run(ctx, repoDir, "config", "--get", "extensions.refstorage")
 	if err != nil && !isConfigKeyUnset(err) {
 		return fmt.Errorf("create worktree %s: read extensions.refstorage: %w", wtPath, err)
 	}
-	if err == nil && format != "files" {
+	if err == nil && format != refFormatFiles && format != refFormatReftable {
 		_, err := Run(ctx, repoDir, "worktree", "add", "--detach", wtPath, rev)
 		return err
 	}
-	c := &worktreeCreation{repoDir: repoDir, wtPath: wtPath}
+	c := &worktreeCreation{repoDir: repoDir, wtPath: wtPath, reftable: format == refFormatReftable}
 	if err := c.create(ctx, rev); err != nil {
 		c.undo()
 		return fmt.Errorf("create worktree %s: %w", wtPath, err)
@@ -96,11 +99,12 @@ func isConfigKeyUnset(err error) bool {
 	return errors.As(err, &exitErr) && exitErr.ExitCode() == 1
 }
 
-// worktreeCreation is one WorktreeAdd on a files-format repository, and what
-// it has done so far, so a failure can undo it.
+// worktreeCreation is one WorktreeAdd that builds the admin entry itself, and
+// what it has done so far, so a failure can undo it.
 type worktreeCreation struct {
-	repoDir string
-	wtPath  string
+	repoDir  string
+	wtPath   string
+	reftable bool // the repository keeps its refs as reftable
 
 	commonDir string
 	wtAbs     string
@@ -145,9 +149,11 @@ func (c *worktreeCreation) create(ctx context.Context, rev string) error {
 	// Stage the admin entry where git does not look.
 	stagingRoot := filepath.Join(c.commonDir, newWorktreeStaging)
 	worktreesDir := filepath.Join(c.commonDir, "worktrees")
-	if err := os.MkdirAll(stagingRoot, 0o755); err != nil {
+	staging, err := nofollow.OpenDir(stagingRoot)
+	if err != nil {
 		return fmt.Errorf("create %s: %w", stagingRoot, err)
 	}
+	_ = staging.Close()
 	if c.staging, err = os.MkdirTemp(stagingRoot, "wt-"); err != nil {
 		return fmt.Errorf("create staging directory: %w", err)
 	}
@@ -155,15 +161,25 @@ func (c *worktreeCreation) create(ctx context.Context, rev string) error {
 	if err := os.Chmod(c.staging, 0o755); err != nil {
 		return fmt.Errorf("create staging directory: %w", err)
 	}
+	head := commit + "\n"
+	if c.reftable {
+		// stageRefs detaches HEAD at the commit in the entry's own stack.
+		head = "ref: refs/heads/.invalid\n"
+	}
 	files := []struct{ name, content string }{
 		{worktreeAdminLocked, creatingWorktreeLockReason},
 		{worktreeAdminCommondir, "../..\n"},
-		{"HEAD", commit + "\n"},
+		{"HEAD", head},
 		{worktreeAdminGitdirPending, filepath.ToSlash(filepath.Join(wtReal, ".git")) + "\n"},
 	}
 	for _, file := range files {
 		if err := os.WriteFile(filepath.Join(c.staging, file.name), []byte(file.content), 0o644); err != nil {
 			return fmt.Errorf("stage admin entry: %w", err)
+		}
+	}
+	if c.reftable {
+		if err := c.stageRefs(ctx, commit); err != nil {
+			return err
 		}
 	}
 	if worktreeConfig != "" {
@@ -220,6 +236,26 @@ func (c *worktreeCreation) checkPathFree() error {
 		}
 	}
 	return fmt.Errorf("worktree path %s already exists and is not empty", c.wtPath)
+}
+
+// stageRefs gives the staged entry its own reftable stack with HEAD detached at
+// commit. Beside the stack it lays the stubs git's own add leaves in such an
+// entry, the HEAD that names no branch and a refs/heads file, so that whatever
+// reads refs as files finds none there.
+func (c *worktreeCreation) stageRefs(ctx context.Context, commit string) error {
+	for _, dir := range []string{"reftable", "refs"} {
+		if err := os.Mkdir(filepath.Join(c.staging, dir), 0o755); err != nil {
+			return fmt.Errorf("stage admin entry: %w", err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(c.staging, "refs", "heads"), []byte("this repository uses the reftable format\n"), 0o644); err != nil {
+		return fmt.Errorf("stage admin entry: %w", err)
+	}
+	// git takes the last --git-dir, so this writes to the staged entry's stack.
+	if _, err := Run(ctx, c.repoDir, "--git-dir="+c.staging, "update-ref", "--no-deref", "HEAD", commit); err != nil {
+		return fmt.Errorf("set HEAD to %s: %w", commit, err)
+	}
+	return nil
 }
 
 // worktreeConfigToCopy returns the repository's own config.worktree when
@@ -366,14 +402,14 @@ func (c *worktreeCreation) undo() {
 	if c.adminDir != "" {
 		// Out of worktrees/ in one step: deleted in place the entry would lose
 		// its lock before its directory, and be prunable in between.
-		trash := filepath.Join(c.commonDir, removedWorktreeTrash)
-		if err := os.MkdirAll(trash, 0o755); err == nil {
-			if holder, err := os.MkdirTemp(trash, "undo-"); err == nil {
-				if os.Rename(c.adminDir, filepath.Join(holder, filepath.Base(c.adminDir))) == nil {
-					c.adminDir = ""
-				}
-				_ = os.RemoveAll(holder)
+		if trash, err := nofollow.OpenDir(filepath.Join(c.commonDir, removedWorktreeTrash)); err == nil {
+			name := filepath.Base(c.adminDir)
+			_ = trash.RemoveAll(name)
+			if os.Rename(c.adminDir, filepath.Join(trash.Name(), name)) == nil {
+				c.adminDir = ""
+				_ = trash.RemoveAll(name)
 			}
+			_ = trash.Close()
 		}
 	}
 	if c.staging != "" {

@@ -164,10 +164,35 @@ On startup, the daemon checks for runs that were left in `pending` or `running` 
 - Reaps orphaned managed agent servers left behind by a crashed daemon or setup wizard
 - Terminates processes a crashed daemon left running in worktrees, and in Test step scratch directories, that no run owns any more, using the same working-directory scoping as run cleanup plus a ten-minute age floor so a run starting concurrently with startup is never mistaken for a leak. The floor does not apply to a run whose worktree startup is about to remove: that worktree and the run's scratch directory are swept as at run cleanup. For a `ci_monitor_interrupted` run this step terminates nothing unless the run's worktree is still on disk with the run's recorded head commit checked out
 - Removes orphaned worktree directories - but never one whose run is still `pending` or `running`, or whose unresolved refusal requires [retention](#what-it-does); under `~/.no-mistakes/worktrees/` that means eligible leftovers from terminal runs plus directories with no matching run record, while in a [configured worktree root](/no-mistakes/reference/global-config/#worktree_roots) only the directories run records name are ever swept or removed. A `ci_monitor_interrupted` worktree is also kept when its checked-out commit differs from the run's last pushed commit, since it may still hold an unpushed CI auto-fix commit
-- Migrates gates named by authoritative repository records, plus legacy directories with the strict `<repoID>.git` shape. Before changing an unstamped candidate, it validates that the directory is a bare repository without relying on the current directory or ancestor Git discovery; unrelated and malformed directories are rejected without hook or Git mutation
+- Migrates gates named by authoritative repository records, plus legacy directories with the strict `<repoID>.git` shape. It first restores the ref format of a gate that an older no-mistakes left without it, so that the gate's parked runs resume in the same start. Before changing an unstamped candidate, it validates that the directory is a bare repository without relying on the current directory or ancestor Git discovery; unrelated and malformed directories are rejected without hook or Git mutation
 - For a validated legacy gate, installs or refreshes the no-mistakes-managed pre-receive admission and post-receive notification hooks, preserving an existing custom pre-receive hook behind the admission wrapper, then enables push-option support and reapplies per-worktree hook-path isolation
 - Records a content-versioned gate configuration stamp only after the whole migration succeeds. Normal restarts check current stamped gates from the filesystem without rerunning the mutating Git commands
 - Clears any parked-awaiting-agent marker so a recovered failed run is not shown as still waiting for `axi respond`
+- [Converts the gates](#converting-gates-to-reftable) that still keep their refs as files to Git's reftable format
+
+### Converting gates to reftable
+
+After the worktree cleanup, a daemon start converts each existing gate that has no worktree to the reftable format, and keeps every ref.
+It does not convert a gate in place: it converts a copy beside the gate, syncs it to disk, and exchanges the two directories in one step.
+The gate is whole at every moment, so a stop at any point leaves the old gate or the new one, and at most a directory that a later start deletes.
+
+A gate is put off to a later start when:
+
+- a run's worktree is registered in it, as for a parked run
+- another no-mistakes process is using its refs, or Git is maintaining it
+- it changes during the conversion
+- the time for this start is up
+
+A gate keeps the files format on Git before 2.48, on Windows, and on a file system that cannot exchange two directories in one step.
+`daemon.log` has a `gate keeps the files ref format for now` line with the reason for each gate that is put off, and one line for all gates on an older Git or on Windows.
+A conversion that fails is logged as a warning, leaves the gate as it was, and does not stop the start.
+
+The conversion can hold up a start for up to about 10 seconds, which all gates share, with the smallest gates first.
+A gate that is not done by then stays on files, works as before, and costs those seconds again at the next start; there is no way to force it.
+A gate with 2000 loose refs and as many reflogs was measured at 5.5 seconds, and at 15.0 seconds in a busier run, so on a busy machine a gate of that size can miss the limit.
+
+A push that an earlier daemon admitted, and whose ref Git writes only while a new daemon's start converts the gate, can exit 0 and still be missing from the converted gate.
+The client is told that the pipeline was not notified; make the push again.
 
 ## Logging
 

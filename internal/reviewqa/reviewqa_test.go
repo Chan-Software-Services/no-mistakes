@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -166,6 +167,54 @@ func TestMalformedMinorAndOrphanLinesAreNotedNotFatal(t *testing.T) {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("notes missing %q:\n%s", want, joined)
 		}
+	}
+}
+
+func TestAppendAnswerRefusesALinkWhereItWrites(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("needs symbolic links")
+	}
+	for _, linked := range []string{"answers file", "conversation directory", "evidence directory"} {
+		t.Run(linked, func(t *testing.T) {
+			outside := t.TempDir()
+			kept := filepath.Join(outside, AnswersFile)
+			if err := os.WriteFile(kept, []byte("kept\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			evidenceDir := filepath.Join(t.TempDir(), "evidence")
+			dir := Dir(evidenceDir)
+			at, to := filepath.Join(dir, AnswersFile), kept
+			switch linked {
+			case "conversation directory":
+				at, to = dir, outside
+			case "evidence directory":
+				at, to = evidenceDir, outside
+				if err := os.Mkdir(Dir(outside), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				kept = filepath.Join(Dir(outside), AnswersFile)
+				if err := os.WriteFile(kept, []byte("kept\n"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.MkdirAll(filepath.Dir(at), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(to, at); err != nil {
+				t.Fatal(err)
+			}
+
+			if err := AppendAnswer(dir, Answer{ID: "q1", Answer: "keep", AskOrdinal: 1}); err == nil {
+				t.Error("AppendAnswer() accepted a link")
+			}
+			got, err := os.ReadFile(kept)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(got) != "kept\n" {
+				t.Errorf("the link's target changed: %q", got)
+			}
+		})
 	}
 }
 
@@ -688,5 +737,49 @@ func TestLoadSettlesNothingWhenTheLineCapDroppedAQuestion(t *testing.T) {
 	}
 	if !strings.Contains(strings.Join(conv.Notes, "\n"), "could not be read in full") {
 		t.Fatalf("the dropped question was not disclosed: %v", conv.Notes)
+	}
+}
+
+// A link where the conversation is read is a file that cannot be read: nothing
+// of what it leads to is taken.
+func TestLoadTakesNothingThroughALink(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("needs symbolic links")
+	}
+	for _, linked := range []string{QuestionsFile, AnswersFile, "conversation directory", "evidence directory"} {
+		t.Run(linked, func(t *testing.T) {
+			outside := t.TempDir()
+			question := `{"id":"q1","kind":"question","question":"OUTSIDE_CONTENT?","options":["keep","drop"]}`
+			write(t, outside, QuestionsFile, question)
+			answer := `{"id":"q1","answer":"OUTSIDE_CONTENT","answered_by":"captain"}`
+			write(t, outside, AnswersFile, answer)
+			evidenceDir := filepath.Join(t.TempDir(), "evidence")
+			dir := Dir(evidenceDir)
+			write(t, dir, QuestionsFile, `{"id":"q1","kind":"question","question":"keep /v1?","options":["keep","drop"]}`)
+			at, to := filepath.Join(dir, linked), filepath.Join(outside, linked)
+			switch linked {
+			case "conversation directory":
+				at, to = dir, outside
+			case "evidence directory":
+				at, to = evidenceDir, t.TempDir()
+				// A conversation that would load, at the end of the link.
+				write(t, Dir(to), QuestionsFile, question)
+				write(t, Dir(to), AnswersFile, answer)
+			}
+			if err := os.RemoveAll(at); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(to, at); err != nil {
+				t.Fatal(err)
+			}
+
+			conv, err := Load(dir)
+			if err == nil {
+				t.Fatalf("loaded %+v, want an error", conv)
+			}
+			if len(conv.Entries) != 0 || strings.Contains(err.Error(), "OUTSIDE_CONTENT") {
+				t.Fatalf("took content: %+v, %v", conv, err)
+			}
+		})
 	}
 }

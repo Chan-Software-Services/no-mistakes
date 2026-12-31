@@ -51,7 +51,7 @@ func (s *RebaseStep) Execute(sctx *pipeline.StepContext) (*pipeline.StepOutcome,
 	// A force push means the user explicitly rewrote the branch - the pushed
 	// commit is authoritative and must not be overwritten by prior pipeline
 	// state on the remote.
-	forcePush := isForcePushAgainstRemote(ctx, sctx.WorkDir, pushRemote, branch, branchTarget, sctx.Run.BaseSHA)
+	forcePush := isForcePushAgainstRemote(ctx, sctx.WorkDir, remoteGitDir(sctx), pushRemote, branch, branchTarget, sctx.Run.BaseSHA)
 
 	sctx.Log("fetching latest upstream state...")
 	if err := fetchRunUpstreamBranch(ctx, sctx, defaultBranch); err != nil {
@@ -66,7 +66,7 @@ func (s *RebaseStep) Execute(sctx *pipeline.StepContext) (*pipeline.StepOutcome,
 			if err := fetchRunUpstreamBranch(ctx, sctx, branch); err != nil {
 				sctx.LogFile(fmt.Sprintf("warning: could not fetch origin/%s: %v", branch, err))
 			}
-		} else if err := git.FetchRemoteBranchToRef(ctx, sctx.WorkDir, pushRemote, branch, branchTarget); err != nil {
+		} else if err := git.FetchRemoteBranchToRef(ctx, remoteGitDir(sctx), pushRemote, branch, branchTarget); err != nil {
 			sctx.LogFile(fmt.Sprintf("warning: could not fetch %s: %v", branchTarget, err))
 		}
 	}
@@ -341,10 +341,12 @@ func isForcePush(ctx context.Context, workDir, branch, baseSHA string) bool {
 	if branch != "" {
 		localRef = "origin/" + branch
 	}
-	return isForcePushAgainstRemote(ctx, workDir, "origin", branch, localRef, baseSHA)
+	return isForcePushAgainstRemote(ctx, workDir, workDir, "origin", branch, localRef, baseSHA)
 }
 
-func isForcePushAgainstRemote(ctx context.Context, workDir, remote, branch, localRef, baseSHA string) bool {
+// Ancestry is read in workDir, whose HEAD it is about, and the remote is asked
+// from remoteDir (remoteGitDir).
+func isForcePushAgainstRemote(ctx context.Context, workDir, remoteDir, remote, branch, localRef, baseSHA string) bool {
 	if git.IsZeroSHA(baseSHA) || baseSHA == "" {
 		return false
 	}
@@ -357,7 +359,7 @@ func isForcePushAgainstRemote(ctx context.Context, workDir, remote, branch, loca
 		return false
 	}
 	if branch != "" {
-		remoteSHA, err := git.LsRemote(ctx, workDir, remote, "refs/heads/"+branch)
+		remoteSHA, err := git.LsRemote(ctx, remoteDir, remote, "refs/heads/"+branch)
 		if err == nil && remoteSHA != "" {
 			_, err := git.Run(ctx, workDir, "merge-base", "--is-ancestor", remoteSHA, "HEAD")
 			if err == nil {

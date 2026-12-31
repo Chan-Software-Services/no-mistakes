@@ -1,10 +1,13 @@
 package git
 
 import (
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/kunchenguid/no-mistakes/internal/nofollow"
 )
 
 // staleMaintenanceLockAge is how old objects/maintenance.lock must be before
@@ -113,7 +116,7 @@ func resolveCommonDir(dir, gitDirArg string) (string, bool) {
 		case fi.IsDir():
 			gitDir = dotGit
 		case fi.Mode().IsRegular():
-			data, err := os.ReadFile(dotGit)
+			data, err := readUnlinked(dir, ".git")
 			if err != nil {
 				return "", false
 			}
@@ -131,7 +134,7 @@ func resolveCommonDir(dir, gitDirArg string) (string, bool) {
 	if fi, err := os.Stat(gitDir); err != nil || !fi.IsDir() {
 		return "", false
 	}
-	data, err := os.ReadFile(filepath.Join(gitDir, "commondir"))
+	data, err := readUnlinked(gitDir, "commondir")
 	if os.IsNotExist(err) {
 		return gitDir, true
 	}
@@ -143,6 +146,22 @@ func resolveCommonDir(dir, gitDirArg string) (string, bool) {
 		return "", false
 	}
 	return resolveRelative(gitDir, common), true
+}
+
+// readUnlinked reads the file name in dir, refusing a link at name. dir itself
+// may be reached through one.
+func readUnlinked(dir, name string) ([]byte, error) {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	file, _, err := nofollow.OpenFile(root, name)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	return io.ReadAll(file)
 }
 
 func resolveRelative(base, path string) string {

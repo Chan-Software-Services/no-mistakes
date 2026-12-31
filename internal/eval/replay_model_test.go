@@ -129,3 +129,31 @@ func installFakePiJSONL(t *testing.T, fakeDir, reply string) {
 		t.Fatal(err)
 	}
 }
+
+// A replay belongs to no gate run, so the launcher the captured machine set
+// starts nothing in it.
+func TestReplayConfig_GivesNoCommandLauncher(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("command_launcher is not supported on Windows")
+	}
+	c := Case{Dir: t.TempDir()}
+	if err := os.Mkdir(filepath.Join(c.Dir, "config"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for name, content := range map[string]string{
+		"global.yaml":      "command_launcher: /opt/launch-project-command\n",
+		"repo-config.yaml": "",
+	} {
+		if err := os.WriteFile(filepath.Join(c.Dir, "config", name), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	cfg, err := replayConfig(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.CommandLauncher != "" {
+		t.Errorf("CommandLauncher = %q, want none", cfg.CommandLauncher)
+	}
+}

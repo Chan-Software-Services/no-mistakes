@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -1233,5 +1234,97 @@ func TestInitRedactsCredentialURL(t *testing.T) {
 	}
 	if gateOrigin != credURL {
 		t.Errorf("gate origin = %q, want full credentialled URL %q (credential must be preserved for pushes)", gateOrigin, credURL)
+	}
+}
+
+// A gate without a record, as an init that ended before its insert leaves it,
+// is not this call's to delete when the call fails.
+func TestInitFailureKeepsAGateItDidNotCreate(t *testing.T) {
+	ctx := context.Background()
+	if runtime.GOOS == "windows" {
+		t.Skip("the gate's ref lock is made to fail through its file")
+	}
+	workDir := setupTestRepo(t)
+	p := paths.WithRoot(t.TempDir())
+	if err := p.EnsureDirs(); err != nil {
+		t.Fatalf("ensure dirs: %v", err)
+	}
+	d := openTestDB(t, p)
+	repo, _, err := Init(ctx, d, p, workDir)
+	if err != nil {
+		t.Fatalf("init: %v", err)
+	}
+	if err := d.DeleteRepo(repo.ID); err != nil {
+		t.Fatalf("delete the record: %v", err)
+	}
+	bareDir := p.RepoDir(repo.ID)
+	// A directory where the lock file belongs fails the lock at once.
+	lock := filepath.Join(bareDir, "no-mistakes-refs.lock")
+	if err := os.RemoveAll(lock); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(lock, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, _, err := Init(ctx, d, p, workDir); err == nil {
+		t.Fatal("init ran over a gate whose refs it could not lock")
+	}
+
+	if !fileExists(filepath.Join(bareDir, "HEAD")) {
+		t.Error("the gate is gone")
+	}
+	remote, err := gitpkg.GetRemoteURL(ctx, workDir, RemoteName)
+	if err != nil || remote != bareDir {
+		t.Errorf("remote = %q (%v), want %q", remote, err, bareDir)
+	}
+}
+
+// A first init that was killed can leave a gate that no later one mends. The
+// error must say which directory is in the way and how to clear it.
+func TestInitNamesAGateItCannotMend(t *testing.T) {
+	for _, tc := range []struct{ name, file, content string }{
+		{"leftover config lock", "config.lock", ""},
+		{"broken config", "config", "[core\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			workDir := setupTestRepo(t)
+			p := paths.WithRoot(t.TempDir())
+			if err := p.EnsureDirs(); err != nil {
+				t.Fatalf("ensure dirs: %v", err)
+			}
+			d := openTestDB(t, p)
+			repo, _, err := Init(ctx, d, p, workDir)
+			if err != nil {
+				t.Fatalf("init: %v", err)
+			}
+			if err := d.DeleteRepo(repo.ID); err != nil {
+				t.Fatalf("delete the record: %v", err)
+			}
+			bareDir := p.RepoDir(repo.ID)
+			if err := os.WriteFile(filepath.Join(bareDir, tc.file), []byte(tc.content), 0o644); err != nil {
+				t.Fatal(err)
+			}
+
+			_, _, err = Init(ctx, d, p, workDir)
+			if err == nil {
+				t.Fatal("init mended the gate")
+			}
+			if want := "delete " + bareDir; !strings.Contains(err.Error(), want) {
+				t.Errorf("error does not say %q: %v", want, err)
+			}
+			if !fileExists(filepath.Join(bareDir, "HEAD")) {
+				t.Fatal("the gate is gone")
+			}
+
+			// What the error says to do clears it.
+			if err := os.RemoveAll(bareDir); err != nil {
+				t.Fatal(err)
+			}
+			if _, _, err := Init(ctx, d, p, workDir); err != nil {
+				t.Fatalf("init after the directory is deleted: %v", err)
+			}
+		})
 	}
 }

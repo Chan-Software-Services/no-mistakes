@@ -158,6 +158,43 @@ func TestTestStep_EmptyEvidenceFails(t *testing.T) {
 	}
 }
 
+func TestTestStep_RefusesALinkAtItsEvidenceDirectories(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" {
+		t.Skip("needs symbolic links")
+	}
+	for _, linked := range []string{"evidence directory", "scratch directory"} {
+		t.Run(linked, func(t *testing.T) {
+			dir, baseSHA, headSHA := setupGitRepo(t)
+			ag := &mockAgent{name: "test"}
+			sctx := newTestContextWithDBRecords(t, ag, dir, baseSHA, headSHA, config.Commands{})
+			sctx.EvidenceDir = filepath.Join(t.TempDir(), "evidence")
+			outside := t.TempDir()
+			at := sctx.EvidenceDir
+			if linked == "scratch directory" {
+				at = testScratchDir(sctx)
+				if err := os.Mkdir(sctx.EvidenceDir, 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.Symlink(outside, at); err != nil {
+				t.Fatal(err)
+			}
+
+			if _, err := (&TestStep{}).Execute(sctx); err == nil || !strings.Contains(err.Error(), "not a directory of its own") {
+				t.Errorf("Execute() error = %v, want the link refused", err)
+			}
+			entries, err := os.ReadDir(outside)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(entries) != 0 {
+				t.Errorf("the link's target changed: %v", entries)
+			}
+		})
+	}
+}
+
 func TestTestStep_BlankTestingSummaryFails(t *testing.T) {
 	t.Parallel()
 	dir, baseSHA, headSHA := setupGitRepo(t)

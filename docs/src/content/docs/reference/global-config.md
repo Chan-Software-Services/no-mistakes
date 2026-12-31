@@ -170,7 +170,10 @@ Executable used for Forgejo PR and CI operations.
 | Type    | `string`      |
 | Default | `forgejo-axi` |
 
-A bare name is resolved from the daemon's effective `PATH`; an explicit path is executed directly. See [Provider Integration](/no-mistakes/guides/provider-integration/#forgejo) for setup and the [environment reference](/no-mistakes/reference/environment/#forgejo_base_url) for host and token configuration.
+A bare name is resolved from the daemon's effective `PATH`; an explicit path is executed directly.
+A relative path with a slash in it is looked for in the directory the CLI starts in, so it is not found where [that directory is in the gate](/no-mistakes/concepts/gate-model/#changes-that-need-no-setting): on a gate that keeps its refs as reftable, and on every gate with [`command_launcher`](#command_launcher) set.
+Give an absolute path or a bare name.
+See [Provider Integration](/no-mistakes/guides/provider-integration/#forgejo) for setup and the [environment reference](/no-mistakes/reference/environment/#forgejo_base_url) for host and token configuration.
 
 ### acp_registry_overrides
 
@@ -224,6 +227,78 @@ Default native binary names when no override is set:
 | `pi`       | `pi`       |
 | `copilot`  | `copilot`  |
 | `antigravity` | `agy`      |
+
+### command_launcher
+
+A program of yours that starts the project's commands and the run's worktree git, so that you can hold them inside limits of your own.
+
+|         |                                   |
+| ------- | --------------------------------- |
+| Type    | `string` (one absolute path)      |
+| Default | Empty (programs start directly)   |
+
+```yaml
+command_launcher: /opt/example/bin/start-command
+```
+
+With the setting, these start through the launcher:
+
+- the repository's `commands.prepare`, `commands.test`, `commands.lint` and `commands.format`, and the `command` of each of its `gates`
+- every git command of a gate run in the run's worktree, the checkout that creates the worktree among them
+
+Each starts as `<launcher> <program> <arguments...>`, for example `/opt/example/bin/start-command sh -c "go test ./..."`, without the logins [listed below](#removed-variables).
+Agents do not start through it (see [`agent_path_override`](#agent_path_override)).
+Neither do the provider CLIs, or the git that runs in the gate, where every `fetch`, `push` and `ls-remote` of a run starts, so they keep their logins.
+With the setting, Git asked to run at a path below the run's worktree that resolves outside it does not start.
+`no-mistakes eval` and the CLI's git in your own checkout belong to no gate run and do not use it.
+
+The value is the path of one program, with no arguments; a path with spaces is still one path.
+An empty value, a relative path (a `~` is not expanded) and any value on Windows are refused when the config loads.
+Only the global config can set it: a repository config cannot set, change or turn off the launcher.
+It is read when a run starts and again when a parked run is recovered.
+
+#### The launcher's contract
+
+- It is started in the run's worktree or in a submodule below it, and takes the run from that directory.
+- It replaces itself with the program, for example with `exec "$@"`.
+- When it starts nothing, it prints one line on standard error and exits with 125.
+
+It must pass on seven variables: `PATH`, `HOME`, `PWD`, `GIT_EDITOR`, `GIT_SEQUENCE_EDITOR`, `GIT_TERMINAL_PROMPT` and `GIT_OPTIONAL_LOCKS`.
+The last four are all that the gate itself sets for its git in a worktree.
+Every other variable is the launcher's to pass on or to leave out, an unlisted one that begins with `GIT_` among them.
+What your projects' commands need besides these is for you to pass on.
+
+`HOME` is one of the seven because git behind the launcher finds your global git config only through it: the name and email for its commits and merges, since a run copies only those set in the checkout itself, and global filters such as Git LFS.
+`HOME` shows no login by itself; which files under it can be read is the launcher's limit.
+
+#### When the launcher cannot start a program
+
+The launcher is looked for at every start, not when the config loads, so you may install it later.
+If it is missing or is not an executable file, nothing starts and nothing runs without it.
+The error reads `command_launcher "<path>" in the machine's global config did not start "<program>": <reason>`.
+
+A launcher's exit status 125 is reported the same way, with the last line of the output, and not as a failed command: the step fails, no finding is made and no agent is asked to fix anything.
+A project command that itself exits with 125 is reported as refused too.
+
+#### Removed variables
+
+These are removed from the environment of a program that starts through the launcher:
+
+- by name: `GH_TOKEN`, `GITHUB_TOKEN`, `GH_ENTERPRISE_TOKEN`, `GITHUB_ENTERPRISE_TOKEN`, `COPILOT_GITHUB_TOKEN`, `GITHUB_PERSONAL_ACCESS_TOKEN`, `HOMEBREW_GITHUB_API_TOKEN`, `GH_CONFIG_DIR`, `GITLAB_TOKEN`, `GITLAB_ACCESS_TOKEN`, `OAUTH_TOKEN`, `CI_JOB_TOKEN`, `GLAB_CONFIG_DIR`, `GITEA_TOKEN`, `NO_MISTAKES_BITBUCKET_EMAIL`, `NO_MISTAKES_BITBUCKET_API_TOKEN`, `AZURE_CONFIG_DIR`, `AZURE_DEVOPS_EXT_PAT`, `SSH_AUTH_SOCK`, `SSH_AGENT_PID`, `SSH_ASKPASS`, `GIT_ASKPASS`, `GIT_SSH`, `GIT_SSH_COMMAND`, `GIT_CONFIG_PARAMETERS` and `GIT_CONFIG_COUNT`
+- by prefix: `GITEA_SERVER_`, `FORGEJO_TOKEN`, `GIT_CONFIG_KEY_` and `GIT_CONFIG_VALUE_`
+
+The list is a best effort: a login under a name that is not on it passes.
+The guard is the launcher's own list of the variables it passes on.
+The list covers logins for a forge or for git; other secrets, such as a model provider's key, are the launcher's to handle.
+Without the setting, nothing is removed.
+
+#### Limits
+
+- A checkout filter or a commit signature that needs a login does not work behind the launcher.
+- Logins kept in files are not removed.
+- A login in the gate's `origin` URL is not removed, since Git in the worktree reads the gate's `config`; use a credential helper or SSH with this setting instead.
+- Git behind the launcher does not see a global git config that is found only through `XDG_CONFIG_HOME` or `GIT_CONFIG_GLOBAL`, unless the launcher passes that variable on.
+- A relative [`forgejo_axi_path`](#forgejo_axi_path) with a slash in it is not found.
 
 ### agent_config
 
@@ -545,6 +620,7 @@ forge_profiles:
 Paths must be absolute or begin with `~/`; environment variables and other shell expansion are not supported. Host keys are case-insensitive.
 
 When a repository matches a profile, no-mistakes validates it before starting the pipeline and applies an immutable environment to every subprocess in that run: built-in provider commands, custom shell commands, agents, managed agent servers, and the run's Git commands together with any hooks or credential helpers they spawn. A GitHub profile sets `GH_CONFIG_DIR` and removes higher-precedence GitHub token, host, and repository variables; a GitLab profile does the equivalent for `GLAB_CONFIG_DIR` and GitLab variables. The daemon process environment is never changed.
+With [`command_launcher`](#command_launcher) set, what starts through it gets that environment without the login variables, the profile's `GH_CONFIG_DIR` or `GLAB_CONFIG_DIR` among them.
 
 Each selected GitHub config must contain the target host and exactly one account for it, with that account active. A selected GitLab config must contain the target host. An optional `expected_login` pins the account name the profile must be signed in as; resolution fails closed when the config's active login differs or is missing, so a swapped or re-authenticated config directory can never route a run through the wrong account. It carries an account name only, never credentials. `no-mistakes doctor` validates every configured profile and its online authentication.
 

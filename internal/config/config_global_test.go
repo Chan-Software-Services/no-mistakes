@@ -84,6 +84,7 @@ func TestEnsureDefaultGlobalConfig_CreatesFile(t *testing.T) {
 		"branch_sync_remote_timeout:",
 		"log_level: info",
 		"# agent_path_override:",
+		"# command_launcher:",
 		"# commit:",
 		`#   fix_message: "no-mistakes({{.Step}}): {{.Summary}}"`,
 	} {

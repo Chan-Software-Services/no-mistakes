@@ -32,6 +32,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/kunchenguid/no-mistakes/internal/nofollow"
 )
 
 // Kinds a questions.ndjson line can carry.
@@ -253,7 +255,7 @@ func Load(dir string) (Conversation, error) {
 		return conv, nil
 	}
 
-	questionLines, droppedQuestionLine, questionsIncomplete, err := readLines(filepath.Join(dir, QuestionsFile))
+	questionLines, droppedQuestionLine, questionsIncomplete, err := readLines(dir, QuestionsFile)
 	// Both read bounds have to fail the same way, and they did not. The byte
 	// bound stops the scan, so the tail is unseen and nothing settles. The line
 	// cap instead KEEPS the newest lines and drops a prefix - and Entries are
@@ -276,7 +278,7 @@ func Load(dir string) (Conversation, error) {
 	if err != nil {
 		return conv, err
 	}
-	answerLines, droppedAnswerLine, answersIncomplete, err := readLines(filepath.Join(dir, AnswersFile))
+	answerLines, droppedAnswerLine, answersIncomplete, err := readLines(dir, AnswersFile)
 	if err != nil {
 		return conv, err
 	}
@@ -483,22 +485,44 @@ func appendLine(dir, name string, payload any) error {
 	if len(encoded)+1 > maxLineBytes {
 		return fmt.Errorf("review conversation line is %d bytes, over the %d byte limit", len(encoded), maxLineBytes)
 	}
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	// Nothing here is reached through a link.
+	evidenceDir, err := nofollow.OpenDir(filepath.Dir(dir))
+	if err != nil {
 		return fmt.Errorf("create review conversation dir: %w", err)
 	}
-	f, err := os.OpenFile(filepath.Join(dir, name), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	defer evidenceDir.Close()
+	conversation, err := nofollow.Subdir(evidenceDir, filepath.Base(dir))
 	if err != nil {
-		return fmt.Errorf("open %s: %w", name, err)
+		return fmt.Errorf("create review conversation dir: %w", err)
 	}
-	defer f.Close()
-	if _, err := f.Write(append(encoded, '\n')); err != nil {
+	defer conversation.Close()
+	if err := nofollow.Append(conversation, name, append(encoded, '\n'), 0o644); err != nil {
 		return fmt.Errorf("append %s: %w", name, err)
 	}
 	return nil
 }
 
-// readLines returns the non-empty lines of an ndjson file, newest-last and
-// bounded. A missing file is no lines and no error.
+// openLines opens the file name in the conversation directory dir. It refuses
+// anything but a regular file there, and a conversation or evidence directory
+// that is not a directory of its own.
+func openLines(dir, name string) (*os.File, error) {
+	evidence, err := nofollow.Open(filepath.Dir(dir))
+	if err != nil {
+		return nil, err
+	}
+	defer evidence.Close()
+	conversation, err := nofollow.OpenSubdir(evidence, filepath.Base(dir))
+	if err != nil {
+		return nil, err
+	}
+	defer conversation.Close()
+	f, _, err := nofollow.OpenFile(conversation, name)
+	return f, err
+}
+
+// readLines returns the non-empty lines of the ndjson file name in the
+// conversation directory dir, newest-last and bounded. A missing file is no
+// lines and no error.
 //
 // It reports its two bounds separately because the caller treats them
 // differently per file. dropped says the maxLines cap removed a leading prefix;
@@ -506,13 +530,13 @@ func appendLine(dir, name string, payload any) error {
 // cut, or a scanner error). For questions.ndjson both mean the same thing - the
 // history cannot be read in full, so nothing settles - while a dropped ANSWER
 // line only leaves its ask open, which is already the safe direction.
-func readLines(path string) (kept []string, dropped, incomplete bool, err error) {
-	f, err := os.Open(path)
+func readLines(dir, name string) (kept []string, dropped, incomplete bool, err error) {
+	f, err := openLines(dir, name)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return nil, false, false, nil
 		}
-		return nil, false, false, fmt.Errorf("open %s: %w", filepath.Base(path), err)
+		return nil, false, false, fmt.Errorf("open %s: %w", name, err)
 	}
 	defer f.Close()
 

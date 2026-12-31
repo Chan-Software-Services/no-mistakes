@@ -97,6 +97,61 @@ func TestObjectPoolEnablesLongPaths(t *testing.T) {
 	}
 }
 
+// An older no-mistakes runs a plain `git init --bare` over the pool at each
+// capture, which drops what says that a repository's refs are reftable.
+func TestObjectPoolKeepsEveryCaseAcrossAnOlderVersion(t *testing.T) {
+	ctx := context.Background()
+	store, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	source := filepath.Join(t.TempDir(), "source")
+	mustGit(t, ctx, "", "init", source)
+	mustGit(t, ctx, source, "config", "user.email", "eval@example.test")
+	mustGit(t, ctx, source, "config", "user.name", "Eval Test")
+
+	commit := func(caseID string) string {
+		mustGit(t, ctx, source, "commit", "--allow-empty", "-m", caseID)
+		return mustGit(t, ctx, source, "rev-parse", "HEAD")
+	}
+	capture := func(caseID string) string {
+		sha := commit(caseID)
+		refs := map[string]string{}
+		for _, name := range caseRefNames() {
+			refs[name] = sha
+		}
+		if err := store.storeCaseObjects(ctx, source, "fingerprint", caseID, refs); err != nil {
+			t.Fatal(err)
+		}
+		return sha
+	}
+	pool := store.poolDir("fingerprint")
+
+	want := map[string]string{"a": capture("a")}
+	want["b"] = commit("b")
+	mustGit(t, ctx, "", "init", "--bare", pool)
+	for _, name := range caseRefNames() {
+		mustGit(t, ctx, source, "update-ref", caseRefPrefix("b")+name, want["b"])
+	}
+	mustGit(t, ctx, pool, "fetch", "--no-tags", source, "+"+caseRefPrefix("b")+"*:"+caseRefPrefix("b")+"*")
+	want["c"] = capture("c")
+
+	for caseID, sha := range want {
+		restored := filepath.Join(t.TempDir(), "restore.git")
+		if err := git.InitBare(ctx, restored); err != nil {
+			t.Fatal(err)
+		}
+		if err := restoreCaseObjects(ctx, pool, restored, caseID); err != nil {
+			t.Fatalf("restore case %s: %v", caseID, err)
+		}
+		got, err := git.Run(ctx, restored, "rev-parse", "--verify", caseRefPrefix(caseID)+refHead)
+		if err != nil || strings.TrimSpace(got) != sha {
+			t.Errorf("case %s restored %q, %v, want %s", caseID, got, err, sha)
+		}
+	}
+}
+
 // TestPruneBoundsTheCorpusOldestFirstAndKeepsEvaluatedCases pins the retention
 // contract: automatic collection must not grow without bound, and it must never
 // reclaim a case a candidate comparison already depends on.

@@ -1,6 +1,7 @@
 package steps
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"os"
@@ -391,6 +392,176 @@ func TestEnsurePrepared_RestoresUntrackedModes(t *testing.T) {
 	}
 }
 
+func TestPreparationRestore_WritesNothingOutsideTheWorktree(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("needs Unix symlinks and modes")
+	}
+	for _, tc := range []struct {
+		name string
+		// path, in the worktree, is replaced by a link to target, outside it.
+		path, target string
+	}{
+		{"the parent of an untracked file", "pkg/d", "."},
+		{"an untracked file", "pkg/d/file", "kept"},
+		{"an empty untracked directory", "pkg/empty", "."},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir, baseSHA, headSHA := setupGitRepo(t)
+			for _, path := range []string{"pkg/d", "pkg/empty"} {
+				if err := os.MkdirAll(filepath.Join(dir, path), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.WriteFile(filepath.Join(dir, "pkg", "d", "file"), []byte("untracked\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			sctx := newPreparationTestContext(t, nil, dir, baseSHA, headSHA, config.Commands{})
+			snapshot, err := snapshotPreparationState(sctx.Ctx, sctx.WorkDir, sctx.GateDir)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			outside := t.TempDir()
+			if err := os.Chmod(outside, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			kept := filepath.Join(outside, "kept")
+			if err := os.WriteFile(kept, []byte("kept\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(dir, tc.path)
+			if err := os.RemoveAll(path); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(filepath.Join(outside, tc.target), path); err != nil {
+				t.Fatal(err)
+			}
+
+			if err := snapshot.restore(sctx.Ctx); err == nil {
+				t.Error("restore succeeded, want an error")
+			}
+			entries, err := os.ReadDir(outside)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(entries) != 1 {
+				t.Errorf("outside the worktree there are %d entries, want only the one that was there", len(entries))
+			}
+			if got, err := os.ReadFile(kept); err != nil || string(got) != "kept\n" {
+				t.Errorf("file outside the worktree = %q, %v; want it unchanged", got, err)
+			}
+			info, err := os.Stat(outside)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := info.Mode().Perm(); got != 0o700 {
+				t.Errorf("mode of the directory outside the worktree = %#o, want %#o", got, 0o700)
+			}
+		})
+	}
+}
+
+func TestPreparationRestore_PutsTheIndexBackOnlyWhereItWasReadFrom(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("needs Unix symlinks")
+	}
+	setup := func(t *testing.T) preparationRepositorySnapshot {
+		t.Helper()
+		dir, baseSHA, headSHA := setupGitRepo(t)
+		sctx := newPreparationTestContext(t, nil, dir, baseSHA, headSHA, config.Commands{})
+		snapshot, err := snapshotPreparationState(sctx.Ctx, sctx.WorkDir, sctx.GateDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return snapshot.repositories[0]
+	}
+
+	t.Run("a link in the index's place is replaced", func(t *testing.T) {
+		repository := setup(t)
+		saved, err := os.ReadFile(repository.indexSnapshot)
+		if err != nil {
+			t.Fatal(err)
+		}
+		kept := filepath.Join(t.TempDir(), "kept")
+		if err := os.WriteFile(kept, []byte("kept\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Remove(repository.indexPath); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(kept, repository.indexPath); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := restorePreparationIndex(repository); err != nil {
+			t.Fatal(err)
+		}
+
+		if got, err := os.ReadFile(kept); err != nil || string(got) != "kept\n" {
+			t.Errorf("file the link named was changed, read error %v", err)
+		}
+		info, err := os.Lstat(repository.indexPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !info.Mode().IsRegular() {
+			t.Errorf("index mode = %v, want a regular file", info.Mode())
+		}
+		if got, err := os.ReadFile(repository.indexPath); err != nil || !bytes.Equal(got, saved) {
+			t.Errorf("index differs from the saved one, read error %v", err)
+		}
+	})
+
+	t.Run("another directory in place of the index's is refused", func(t *testing.T) {
+		repository := setup(t)
+		outside := t.TempDir()
+		indexDir := filepath.Dir(repository.indexPath)
+		if err := os.Rename(indexDir, indexDir+".moved"); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(outside, indexDir); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := restorePreparationIndex(repository); err == nil {
+			t.Error("index restored, want an error")
+		}
+
+		entries, err := os.ReadDir(outside)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(entries) != 0 {
+			t.Errorf("the other directory has %d entries, want none", len(entries))
+		}
+	})
+}
+
+func TestEnsurePrepared_WritesItsMarkerInPlaceOfALink(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("needs Unix symlinks")
+	}
+	dir, baseSHA, headSHA := setupGitRepo(t)
+	sctx := newPreparationTestContext(t, nil, dir, baseSHA, headSHA, config.Commands{Prepare: "true"})
+	marker, err := preparationMarkerPath(sctx.Ctx, sctx.WorkDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(t.TempDir(), "absent")
+	if err := os.Symlink(target, marker); err != nil {
+		t.Fatal(err)
+	}
+	if err := ensurePrepared(sctx, types.StepTest); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(target); !os.IsNotExist(err) {
+		t.Fatalf("the link's target was written: %v", err)
+	}
+	if info, err := os.Lstat(marker); err != nil || !info.Mode().IsRegular() {
+		t.Fatalf("the marker is not a file of its own: %v %v", info, err)
+	}
+}
+
 func TestEnsurePrepared_LogsDurationAfterFailure(t *testing.T) {
 	dir, baseSHA, headSHA := setupGitRepo(t)
 	sctx := newPreparationTestContext(t, nil, dir, baseSHA, headSHA, config.Commands{Prepare: failingPreparationCommand()})
@@ -735,6 +906,7 @@ func newPreparationTestContext(t *testing.T, ag agent.Agent, workDir, baseSHA, h
 	sctx := newTestContext(t, ag, workDir, baseSHA, headSHA, cmds)
 	gateDir := t.TempDir()
 	gitCmd(t, gateDir, "init", "--bare")
+	lendWorktreeToGate(t, workDir, gateDir)
 	sctx.GateDir = gateDir
 	return sctx
 }
@@ -774,4 +946,28 @@ func setupNestedSubmodules(t *testing.T) (string, string, string) {
 	headSHA := gitCmd(t, dir, "rev-parse", "HEAD")
 	gitCmd(t, dir, "-c", "protocol.file.allow=always", "submodule", "update", "--init", "--recursive")
 	return dir, baseSHA, headSHA
+}
+
+// No snapshot is taken through a link where the snapshots are kept.
+func TestPreparationSnapshot_RefusesALinkedParent(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("needs Unix symlinks")
+	}
+	dir, baseSHA, headSHA := setupGitRepo(t)
+	sctx := newPreparationTestContext(t, nil, dir, baseSHA, headSHA, config.Commands{})
+	kept := t.TempDir()
+	if err := os.Symlink(kept, filepath.Join(sctx.GateDir, "no-mistakes-preparation")); err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := snapshotPreparationState(sctx.Ctx, dir, sctx.GateDir)
+	if err == nil {
+		snapshot.remove()
+		t.Fatal("a snapshot was taken through a link")
+	}
+	if !strings.Contains(err.Error(), "is not a directory of its own") {
+		t.Errorf("error = %v, want a refusal of the link", err)
+	}
+	if entries, err := os.ReadDir(kept); err != nil || len(entries) != 0 {
+		t.Errorf("the link's target holds %v (%v), want nothing", entries, err)
+	}
 }

@@ -51,6 +51,8 @@ func handleFakeCLI(mode string) {
 		fakeGlabHandler(args)
 	case "record-success":
 		fakeRecordSuccessHandler()
+	case "record-cwd":
+		fakeRecordCwdHandler()
 	case "git-passthrough":
 		fakeGitPassthroughHandler(args)
 	case "git-move-head-passthrough":
@@ -135,6 +137,24 @@ func fakeRecordSuccessHandler() {
 		}
 	}
 	os.Exit(0)
+}
+
+// fakeRecordCwdHandler notes in FAKE_CLI_CWD_LOG the directory it was started
+// in, with symlinks resolved, and prints nothing.
+func fakeRecordCwdHandler() {
+	dir, err := os.Getwd()
+	if err == nil {
+		dir, err = filepath.EvalSymlinks(dir)
+	}
+	if err != nil {
+		os.Exit(1)
+	}
+	f, err := os.OpenFile(os.Getenv("FAKE_CLI_CWD_LOG"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	if err != nil {
+		os.Exit(1)
+	}
+	defer f.Close()
+	fmt.Fprintln(f, dir)
 }
 
 func fakeGHHandler(args []string) {
@@ -224,13 +244,14 @@ func fakeGitPassthroughHandler(args []string) {
 
 func fakeGitMoveHeadPassthroughHandler(args []string) {
 	realGit := os.Getenv("FAKE_CLI_REAL_GIT")
-	if len(args) > 0 && args[0] == "push" {
+	if fakeGitSubcommand(args) == "push" {
 		replacementHead := os.Getenv("FAKE_CLI_REPLACEMENT_HEAD")
-		if replacementHead == "" {
-			fmt.Fprintln(os.Stderr, "missing FAKE_CLI_REPLACEMENT_HEAD")
+		worktree := os.Getenv("FAKE_CLI_WORKTREE")
+		if replacementHead == "" || worktree == "" {
+			fmt.Fprintln(os.Stderr, "missing FAKE_CLI_REPLACEMENT_HEAD or FAKE_CLI_WORKTREE")
 			os.Exit(1)
 		}
-		cmd := exec.Command(realGit, "reset", "--hard", replacementHead)
+		cmd := exec.Command(realGit, "-C", worktree, "reset", "--hard", replacementHead)
 		cmd.Stdout = io.Discard
 		cmd.Stderr = os.Stderr
 		if err := cmd.Run(); err != nil {
@@ -365,7 +386,7 @@ func fakeGitRequireNonInteractiveEnvHandler(args []string) {
 
 func fakeGitRemoteErrorHandler(args []string) {
 	realGit := os.Getenv("FAKE_CLI_REAL_GIT")
-	if len(args) > 0 && (args[0] == "ls-remote" || args[0] == "push") {
+	if sub := fakeGitSubcommand(args); sub == "ls-remote" || sub == "push" {
 		fmt.Fprintf(os.Stderr, "remote failed: %s\n", strings.Join(args, " "))
 		os.Exit(1)
 	}

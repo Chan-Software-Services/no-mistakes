@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
@@ -428,5 +429,32 @@ func TestRunCleanupRemovesAnEmptyTestScratchDirectory(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(f.root, usedRun, evidence.ScratchDirName, "driver.py")); err != nil {
 		t.Errorf("a scratch directory that holds files was removed at cleanup: %v", err)
+	}
+}
+
+func TestRunCleanupRemovesNothingThroughALinkedEvidenceDirectory(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("making a symbolic link needs a privilege on Windows")
+	}
+	f := newEvidenceFixture(t)
+	m := NewRunManager(f.db, f.p, nil)
+
+	runID := f.seed("linked-evidence", types.RunCompleted, time.Minute, nil)
+	target := t.TempDir()
+	kept := filepath.Join(target, evidence.ScratchDirName)
+	if err := os.Mkdir(kept, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(filepath.Join(f.root, runID)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, filepath.Join(f.root, runID)); err != nil {
+		t.Fatal(err)
+	}
+
+	m.cleanupRunEvidence(config.Merge(config.DefaultGlobalConfig(), &config.RepoConfig{}), runID)
+
+	if _, err := os.Stat(kept); err != nil {
+		t.Errorf("cleanup removed a directory in the link's target: %v", err)
 	}
 }

@@ -8,9 +8,11 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/kunchenguid/no-mistakes/internal/launcher"
 )
 
-func TestRunShellCommandWithEnv_UsesCmdAndIgnoresUserShell(t *testing.T) {
+func TestRunShellCommandWithProcessEnv_UsesCmdAndIgnoresUserShell(t *testing.T) {
 	workDir := t.TempDir()
 	marker := filepath.Join(t.TempDir(), "user-shell-used")
 	shellPath := filepath.Join(t.TempDir(), "fake-shell.cmd")
@@ -21,7 +23,7 @@ func TestRunShellCommandWithEnv_UsesCmdAndIgnoresUserShell(t *testing.T) {
 	t.Setenv("SHELL", shellPath)
 	t.Setenv("USER_SHELL_MARKER", marker)
 
-	output, exitCode, err := runShellCommandWithEnv(context.Background(), workDir, []string{"STEP_SPECIAL=from-step"}, `echo %STEP_SPECIAL%`)
+	output, exitCode, err := runShellCommandWithProcessEnv(context.Background(), workDir, mergeEnv([]string{"STEP_SPECIAL=from-step"}), launcher.Run{}, `echo %STEP_SPECIAL%`)
 	if err != nil {
 		t.Fatal(err)
 	}

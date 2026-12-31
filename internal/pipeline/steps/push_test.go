@@ -1,6 +1,7 @@
 package steps
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"os/exec"
@@ -10,6 +11,8 @@ import (
 
 	"github.com/kunchenguid/no-mistakes/internal/config"
 	"github.com/kunchenguid/no-mistakes/internal/db"
+	gatepkg "github.com/kunchenguid/no-mistakes/internal/gate"
+	"github.com/kunchenguid/no-mistakes/internal/git"
 	"github.com/kunchenguid/no-mistakes/internal/paths"
 	"github.com/kunchenguid/no-mistakes/internal/pipeline"
 	"github.com/kunchenguid/no-mistakes/internal/testgit"
@@ -19,13 +22,41 @@ func setupGateMirror(t *testing.T, sctx *pipeline.StepContext) string {
 	t.Helper()
 	nmHome := t.TempDir()
 	t.Setenv("NM_HOME", nmHome)
-	gateDir := paths.WithRoot(t.TempDir()).RepoDir(sctx.Repo.ID)
-	sctx.GateDir = gateDir
+	appPaths := withGate(t, paths.WithRoot(t.TempDir()), sctx.Repo.ID, sctx.WorkDir)
+	sctx.GateDir = appPaths.RepoDir(sctx.Repo.ID)
+	return sctx.GateDir
+}
+
+// withGate builds the repository's gate under appPaths and returns appPaths.
+// An executor computes a step's gate from its paths, so a test that runs a step
+// through one needs the gate there for the step's remote git.
+func withGate(t *testing.T, appPaths *paths.Paths, repoID, workDir string) *paths.Paths {
+	t.Helper()
+	gateDir := appPaths.RepoDir(repoID)
 	if err := os.MkdirAll(filepath.Dir(gateDir), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	gitCmd(t, filepath.Dir(gateDir), "init", "--bare", filepath.Base(gateDir))
-	return gateDir
+	lendWorktreeToGate(t, workDir, gateDir)
+	return appPaths
+}
+
+// lendWorktreeToGate lets a gate built as a repository of its own stand for the
+// one a run's worktree is linked to: it borrows the worktree's objects and has
+// the worktree's "origin".
+func lendWorktreeToGate(t *testing.T, workDir, gateDir string) {
+	t.Helper()
+	info := filepath.Join(gateDir, "objects", "info")
+	if err := os.MkdirAll(info, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	objects := filepath.Join(workDir, ".git", "objects")
+	if err := os.WriteFile(filepath.Join(info, "alternates"), []byte(objects+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if url, err := git.GetRemoteURL(context.Background(), workDir, "origin"); err == nil {
+		gitCmd(t, gateDir, "remote", "add", "origin", url)
+	}
 }
 
 // TestPushStep_RefusesPostReviewClobberWithoutLaterPipelineCommit reproduces
@@ -257,6 +288,7 @@ func TestPushStep_BindsRemoteAndDatabaseToVerifiedCommitWhenHEADMovesDuringPush(
 	t.Setenv("FAKE_CLI_MODE", "git-move-head-passthrough")
 	t.Setenv("FAKE_CLI_REAL_GIT", realGit)
 	t.Setenv("FAKE_CLI_REPLACEMENT_HEAD", replacementHead)
+	t.Setenv("FAKE_CLI_WORKTREE", dir)
 	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 
 	sctx := newTestContextWithDBRecords(t, &mockAgent{name: "test"}, dir, baseSHA, submittedHead, config.Commands{})
@@ -493,8 +525,8 @@ func TestPushStep_RedactsForkURLInGitErrors(t *testing.T) {
 	if strings.Contains(err.Error(), "secret") {
 		t.Fatalf("expected error to redact fork credentials, got %v", err)
 	}
-	if !strings.Contains(err.Error(), "https://redacted@example.com/fork/project.git") {
-		t.Fatalf("expected redacted fork URL in error, got %v", err)
+	if !strings.Contains(err.Error(), "remote failed") || !strings.Contains(err.Error(), "https://redacted@example.com/fork/project.git") {
+		t.Fatalf("expected the shim's failure with a redacted fork URL, got %v", err)
 	}
 }
 
@@ -833,6 +865,7 @@ func TestPushStep_UpdatesGateMirrorRefOnSuccessfulPush(t *testing.T) {
 		t.Fatal(err)
 	}
 	gitCmd(t, filepath.Dir(gateDir), "init", "--bare", filepath.Base(gateDir))
+	lendWorktreeToGate(t, dir, gateDir)
 
 	// Initial gate head is submittedHead
 	gitCmd(t, gateDir, "fetch", dir, "refs/heads/feature:refs/heads/feature")
@@ -898,6 +931,7 @@ func TestPushStep_RefusedUpstreamPushLeavesGateMirrorRefIntact(t *testing.T) {
 		t.Fatal(err)
 	}
 	gitCmd(t, filepath.Dir(gateDir), "init", "--bare", filepath.Base(gateDir))
+	lendWorktreeToGate(t, dir, gateDir)
 
 	// A stale private mirror head on top of the submission whose content the
 	// published head does carry, so reconciliation is genuinely planned rather
@@ -994,6 +1028,7 @@ func TestPushStep_RefusesUniquePrivateMirrorCommitBeforeRemotePush(t *testing.T)
 		t.Fatal(err)
 	}
 	gitCmd(t, filepath.Dir(gateDir), "init", "--bare", filepath.Base(gateDir))
+	lendWorktreeToGate(t, dir, gateDir)
 	gitCmd(t, gateDir, "fetch", dir, privateHead+":refs/heads/feature")
 
 	_, err = (&PushStep{}).Execute(sctx)
@@ -1033,8 +1068,17 @@ func TestPushStep_GateMirrorUpdateFailurePropagatesError(t *testing.T) {
 	}
 	gateDir := p.RepoDir(sctx.Repo.ID)
 	sctx.GateDir = gateDir
-	// Create gateDir as a normal directory that is NOT a valid git repository
-	if err := os.MkdirAll(gateDir, 0o755); err != nil {
+	// A held ref lock makes the mirror update fail, and only that.
+	if err := os.MkdirAll(filepath.Dir(gateDir), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	gitCmd(t, filepath.Dir(gateDir), "init", "--bare", filepath.Base(gateDir))
+	lendWorktreeToGate(t, dir, gateDir)
+	lock := filepath.Join(gateDir, "refs", "heads", "feature.lock")
+	if err := os.MkdirAll(filepath.Dir(lock), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(lock, nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
 
@@ -1075,6 +1119,7 @@ func TestPushStep_GateMirrorFetchesExplicitPushedHeadInDetachedWorktree(t *testi
 		t.Fatal(err)
 	}
 	gitCmd(t, filepath.Dir(gateDir), "init", "--bare", filepath.Base(gateDir))
+	lendWorktreeToGate(t, dir, gateDir)
 
 	// Initial gate head is submittedHead
 	gitCmd(t, gateDir, "fetch", dir, "refs/heads/feature:refs/heads/feature")
@@ -1118,38 +1163,42 @@ func TestPushStep_GateMirrorFetchesExplicitPushedHeadInDetachedWorktree(t *testi
 	}
 }
 
-func TestPushStep_SkipsWhenGateMirrorDirectoryMissing(t *testing.T) {
-	nmHome := t.TempDir()
-	t.Setenv("NM_HOME", nmHome)
+// The mirror update takes the pushed head from the gate alone: it fetches
+// nothing from the run's worktree.
+func TestUpdateGateMirrorAfterPush_RefusesAHeadTheGateLacks(t *testing.T) {
+	t.Parallel()
+	dir, baseSHA, headSHA := setupGitRepo(t)
+	sctx := newTestContext(t, &mockAgent{name: "test"}, dir, baseSHA, headSHA, config.Commands{})
+	sctx.GateDir = t.TempDir()
+	gitCmd(t, sctx.GateDir, "init", "--bare")
 
+	err := updateGateMirrorAfterPush(sctx.Ctx, sctx, "refs/heads/feature", headSHA, gatepkg.StaleBranchPlan{})
+	if err == nil || !strings.Contains(err.Error(), "pushed head "+headSHA+" is not in the gate repository") {
+		t.Fatalf("mirror update of a head the gate lacks = %v", err)
+	}
+}
+
+// A push's git runs in the gate, so without the gate it publishes nothing.
+func TestPushStep_PublishesNothingWhenTheGateIsMissing(t *testing.T) {
+	t.Parallel()
 	upstream := t.TempDir()
 	gitCmd(t, upstream, "init", "--bare")
 
-	dir, baseSHA, submittedHead := setupGitRepo(t)
+	dir, baseSHA, headSHA := setupGitRepo(t)
 	gitCmd(t, dir, "remote", "add", "origin", upstream)
 	gitCmd(t, dir, "push", "origin", "main")
-	gitCmd(t, dir, "push", "origin", "feature")
 
-	sctx := newTestContextWithDBRecords(t, &mockAgent{name: "test"}, dir, baseSHA, submittedHead, config.Commands{})
+	sctx := newTestContextWithDBRecords(t, &mockAgent{name: "test"}, dir, baseSHA, headSHA, config.Commands{})
 	sctx.Repo.UpstreamURL = upstream
 	sctx.Run.Branch = "refs/heads/feature"
+	sctx.GateDir = filepath.Join(t.TempDir(), "gone.git")
+	recordReviewApproval(t, sctx, headSHA)
 
-	p, err := paths.New()
-	if err != nil {
-		t.Fatal(err)
+	if _, err := (&PushStep{}).Execute(sctx); err == nil {
+		t.Fatal("expected push step to fail without its gate")
 	}
-	gateDir := p.RepoDir(sctx.Repo.ID)
-	sctx.GateDir = gateDir
-	// Explicitly remove gateDir to test missing directory failure
-	_ = os.RemoveAll(gateDir)
-
-	recordReviewApproval(t, sctx, submittedHead)
-
-	if _, err := (&PushStep{}).Execute(sctx); err != nil {
-		t.Fatalf("push step failed with missing gate mirror: %v", err)
-	}
-	if remoteHead := gitCmd(t, upstream, "rev-parse", "refs/heads/feature"); remoteHead != submittedHead {
-		t.Fatalf("remote head = %s, want %s", remoteHead, submittedHead)
+	if got := gitCmd(t, upstream, "for-each-ref", "refs/heads/feature"); got != "" {
+		t.Fatalf("published without a gate: %s", got)
 	}
 }
 
@@ -1180,6 +1229,7 @@ func TestPushStep_GateMirrorDoesNotRewindNewerInterveningPush(t *testing.T) {
 		t.Fatal(err)
 	}
 	gitCmd(t, filepath.Dir(gateDir), "init", "--bare", filepath.Base(gateDir))
+	lendWorktreeToGate(t, dir, gateDir)
 
 	// Initial gate head is submittedHead
 	gitCmd(t, gateDir, "fetch", dir, "refs/heads/feature:refs/heads/feature")
@@ -1251,6 +1301,7 @@ func TestPushStep_MirrorPlanningRefusesTheRunsUnprovenHeads(t *testing.T) {
 			gateDir := t.TempDir()
 			sctx.GateDir = gateDir
 			gitCmd(t, gateDir, "init", "--bare")
+			lendWorktreeToGate(t, dir, gateDir)
 			gitCmd(t, gateDir, "fetch", dir, mirrorHead+":refs/heads/feature")
 			gitCmd(t, dir, "checkout", "--detach", baseSHA)
 			if err := os.WriteFile(filepath.Join(dir, "reviewed.txt"), []byte("reviewed\n"), 0o644); err != nil {
@@ -1288,6 +1339,7 @@ func TestPushStep_MirrorMovesAfterPlanning(t *testing.T) {
 			gateDir := t.TempDir()
 			sctx.GateDir = gateDir
 			gitCmd(t, gateDir, "init", "--bare")
+			lendWorktreeToGate(t, dir, gateDir)
 			gitCmd(t, gateDir, "fetch", dir, submittedHead+":refs/heads/feature")
 			gitCmd(t, dir, "checkout", "--detach", baseSHA)
 			if err := os.WriteFile(filepath.Join(dir, "reviewed.txt"), []byte("reviewed\n"), 0o644); err != nil {
@@ -1351,6 +1403,7 @@ func TestPushStep_RefusesToOverwriteNewerInterveningPrivateCommit(t *testing.T) 
 		t.Fatal(err)
 	}
 	gitCmd(t, filepath.Dir(gateDir), "init", "--bare", filepath.Base(gateDir))
+	lendWorktreeToGate(t, dir, gateDir)
 
 	gitCmd(t, gateDir, "fetch", dir, "refs/heads/feature:refs/heads/feature")
 

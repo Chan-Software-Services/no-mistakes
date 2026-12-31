@@ -93,6 +93,13 @@ instead of relying on working-directory discovery, so hardened environments
 that set `safe.bareRepository=explicit` (common in agent harnesses and CI)
 work unchanged.
 
+The gate keeps its refs in Git's reftable format.
+It keeps them as files on Git before 2.48 and on Windows.
+`init` on an existing gate keeps the format the gate has.
+An existing gate with files keeps them until a daemon start [converts it](/no-mistakes/concepts/daemon/#converting-gates-to-reftable), which it does not do on a file system that cannot exchange two directories in one step.
+
+A Git older than 2.45, and a program that reads the repository without `git` and does not know reftable, [cannot read such a gate](#changes-that-need-no-setting).
+
 ### Private mirror reconciliation
 
 The gate branch can hold a head the next ordinary push does not descend from: an operator's own rewrite, a rebase an older binary published, or a base merge the pipeline published after which the operator merged the same base by hand.
@@ -160,6 +167,33 @@ CLI would need to stay attached to every run.
 
 The worktree is where `no-mistakes` can safely merge a moved base, run commands, let the
 agent edit files, and commit fixes. Your day-to-day working tree stays clean.
+
+The Git commands of a run that work on that checkout run in the worktree: the checkout that fills it, reading the status and the diffs, merging the moved base, and committing fixes.
+A run's Git that reaches a remote runs in the gate, and `fetch`, `pull`, `push`, `ls-remote` and `clone` are refused in a run's worktree.
+The gate also has the Git that creates, lists and removes worktrees, reads the trusted config, builds the evidence branch, and reads and keeps a run's last head.
+With [`command_launcher`](/no-mistakes/reference/global-config/#command_launcher) set, every Git command in the worktree or in a submodule below it starts through your program, with the [login variables](/no-mistakes/reference/global-config/#removed-variables) removed, and Git in the gate does not.
+
+## Changes that need no setting
+
+No setting turns these off.
+Points 1 to 3 and 5 hold wherever a gate keeps its refs as reftable, 4, 8, 9 and 11 come with converting a gate that had them as files, and 6, 7, 10 and 12 to 16 hold on every gate.
+
+1. A program that opens the repository by itself or by a library, instead of running `git`, works only if it knows reftable, whether it is a project's own tool, a real agent in a run's worktree, or a client that fetches from the gate or pushes to it by its path.
+2. A Git older than 2.45 cannot read a reftable gate and stops with an error about the repository extension `refstorage`, which can meet a client whose own older Git serves its push or fetch by the gate's path, or a project command that brings its own Git, since No-mistakes checks only the Git it runs itself.
+3. An older no-mistakes binary that runs `init` on a reftable gate hides its refs until the newer version's `init` or daemon start repairs it, and that repair drops the refs the older binary wrote in between, which is no branch, since it cannot write one there.
+4. A daemon start takes up to about 10 seconds more while it [converts gates](/no-mistakes/concepts/daemon/#converting-gates-to-reftable), and again at each later start while a gate has not been converted in that time.
+5. `gh`, `glab`, `az`, `forgejo-axi` and `tea` start in a small repository inside the gate, `no-mistakes-forge`, which has only the gate's `origin`, and no longer in the run's worktree, so a relative [`forgejo_axi_path`](/no-mistakes/reference/global-config/#forgejo_axi_path) with a slash in it is no longer found there.
+6. A global config that cannot be read also stops Git in a run's worktree for a caller outside the run's own context, such as the diff of a parked run, with the config's error.
+7. A run's `fetch`, `push` and `ls-remote` start in the gate, no longer in the run's worktree, as does the local Git that belongs to them (reading the trusted config, building the evidence branch, and reading and keeping a run's last head), and those fetches write no `FETCH_HEAD`.
+8. `init`, `sync` and the reconciliation of a stale branch wait 30 seconds at most for a conversion under way, and then fail with `the gate's refs are in use by another no-mistakes process; try again`, leaving the gate and its `no-mistakes` remote as they were.
+9. A push to the gate that an earlier daemon admitted, and whose ref Git writes only while a new daemon's start converts the gate, [can exit 0 with its ref missing](/no-mistakes/concepts/daemon/#converting-gates-to-reftable) from the gate; the client is told that the pipeline was not notified, and pushing again works.
+10. When `init` fails to set up a gate that was already on disk without a database record, it no longer deletes that gate or the `no-mistakes` remote to it, and where it cannot mend the gate, its error names the directory to delete.
+11. An older no-mistakes binary takes no ref lock, so what its `init` or `sync` writes to a gate while a newer daemon converts it can be lost.
+12. With `commands.prepare` set, preparation stops with an error on a registered submodule path that resolves outside the worktree, before it runs any Git there.
+13. Preparation writes untracked files and directories back only inside the worktree, and stops with an error, keeping its snapshot, at a link on the way that is absolute or leads outside it; it puts the saved Git index back only into the directory it read it from, replacing what is at the index's name.
+14. The document step's pass over changed Markdown passes over a doc that is a link, and fails the step at a doc path through a directory link that is absolute or leads outside the worktree.
+15. The daemon's own file writes do not go through a link that is there when it looks, at its files and directories in a gate or in a run's evidence folder: a link at a file's name is replaced by the file or refused, and a linked directory is refused, so what needed it fails or is left in place. In a gate that look comes before the write and does not hold through it.
+16. What the daemon itself reads in a run's worktree, its admin folder in the gate and its evidence folder is not taken from outside them through a link: such a path is refused, passed over or kept as a link. A `.no-mistakes.yaml`, or with `commands.prepare` set a `.gitmodules`, that links to a file inside the worktree is read as before, and one that links to a file outside it is an error. With `commands.prepare` set, preparation also fails, before the command runs, where git reports a Git index outside both the run's worktree and its admin folder in the gate, as it does for a submodule whose Git directory was made by hand somewhere else.
 
 ## Component overview
 

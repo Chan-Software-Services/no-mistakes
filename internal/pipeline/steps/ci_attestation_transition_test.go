@@ -95,7 +95,7 @@ func TestPipeline_CIRepairRefreshesPublishedAttestationBeforeReadiness(t *testin
 			if err := appPaths.EnsureDirs(); err != nil {
 				t.Fatal(err)
 			}
-			exec := pipeline.NewExecutor(sctx.DB, appPaths, sctx.Config, ag, steps, nil)
+			exec := pipeline.NewExecutor(sctx.DB, withGate(t, appPaths, sctx.Repo.ID, dir), sctx.Config, ag, steps, nil)
 			exec.SetForgeContext(&forgecontext.Context{
 				Provider: scm.ProviderGitHub,
 				Host:     "github.com",

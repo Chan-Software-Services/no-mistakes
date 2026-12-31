@@ -1060,6 +1060,20 @@ func newUnmovedRecoverFixture(t *testing.T, status types.RunStatus) *recoverFixt
 	}
 }
 
+// executorPaths is a root for an executor in which the fixture's gate is the
+// repository's gate, where the executor reads a run's head through it.
+func (f *recoverFixture) executorPaths() *paths.Paths {
+	f.t.Helper()
+	p := paths.WithRoot(f.t.TempDir())
+	if err := p.EnsureDirs(); err != nil {
+		f.t.Fatal(err)
+	}
+	if err := os.Symlink(f.gate, p.RepoDir(f.repo.ID)); err != nil {
+		f.t.Fatal(err)
+	}
+	return p
+}
+
 func TestCancellationReconcilesCommittedWorktreeHeadBeforeReleaseClassification(t *testing.T) {
 	t.Parallel()
 
@@ -1075,10 +1089,7 @@ func TestCancellationReconcilesCommittedWorktreeHeadBeforeReleaseClassification(
 	}
 	configureIdentity(t, managed)
 
-	p := paths.WithRoot(t.TempDir())
-	if err := p.EnsureDirs(); err != nil {
-		t.Fatal(err)
-	}
+	p := f.executorPaths()
 	step := &cancellationRaceStep{committed: make(chan string, 1)}
 	executor := pipelinepkg.NewExecutor(f.db, p, nil, nil, []pipelinepkg.Step{step}, nil)
 	ctx, cancel := context.WithCancelCause(context.Background())
@@ -1649,10 +1660,7 @@ func TestCancellationReleaseRequiresVerifiedManagedHead(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			p := paths.WithRoot(t.TempDir())
-			if err := p.EnsureDirs(); err != nil {
-				t.Fatal(err)
-			}
+			p := f.executorPaths()
 			executor := pipelinepkg.NewExecutor(f.db, p, nil, nil, []pipelinepkg.Step{&unreachedCancellationStep{}}, nil)
 			ctx, cancel := context.WithCancelCause(context.Background())
 			cancel(errors.New(types.RunCancelReasonAbortedByUser))
@@ -1689,10 +1697,7 @@ func TestSuccessfulSkippedDeliveryReleasesVerifiedUnmovedHead(t *testing.T) {
 	if err := gitpkg.WorktreeAdd(f.ctx, f.gate, managed, f.submitted); err != nil {
 		t.Fatal(err)
 	}
-	p := paths.WithRoot(t.TempDir())
-	if err := p.EnsureDirs(); err != nil {
-		t.Fatal(err)
-	}
+	p := f.executorPaths()
 	steps := []pipelinepkg.Step{
 		&skippedDeliveryStep{name: types.StepPush},
 		&skippedDeliveryStep{name: types.StepPR},

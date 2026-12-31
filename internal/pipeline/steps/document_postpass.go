@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path"
 	"path/filepath"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"github.com/kunchenguid/no-mistakes/internal/git"
+	"github.com/kunchenguid/no-mistakes/internal/nofollow"
 	"github.com/kunchenguid/no-mistakes/internal/pipeline"
 )
 
@@ -39,7 +41,14 @@ type markdownEdit struct {
 // agent's structured output, trusted only when it validates as the step's
 // findings.
 func documentPostPass(sctx *pipeline.StepContext, startHead string, output []byte) error {
-	edits, err := changedMarkdownFiles(sctx, startHead)
+	// Docs are read and written through the worktree's root, which refuses a
+	// path that leaves the worktree.
+	worktree, err := os.OpenRoot(sctx.WorkDir)
+	if err != nil {
+		return fmt.Errorf("document post-pass: %w", err)
+	}
+	defer worktree.Close()
+	edits, err := changedMarkdownFiles(sctx, worktree, startHead)
 	if err != nil {
 		return fmt.Errorf("document post-pass: %w", err)
 	}
@@ -59,7 +68,7 @@ func documentPostPass(sctx *pipeline.StepContext, startHead string, output []byt
 		if bytes.Equal(content, original) {
 			continue
 		}
-		if err := os.WriteFile(filepath.Join(sctx.WorkDir, filepath.FromSlash(edit.path)), content, 0o644); err != nil {
+		if err := worktree.WriteFile(filepath.FromSlash(edit.path), content, 0o644); err != nil {
 			return fmt.Errorf("document post-pass: write %s: %w", edit.path, err)
 		}
 	}
@@ -68,8 +77,8 @@ func documentPostPass(sctx *pipeline.StepContext, startHead string, output []byt
 
 // changedMarkdownFiles lists the .md and .mdx files whose worktree content
 // differs from startHead, tracked or new, with both versions. A file the step
-// deleted has nothing left to guard.
-func changedMarkdownFiles(sctx *pipeline.StepContext, startHead string) ([]markdownEdit, error) {
+// deleted has nothing left to guard, and a link has no text of its own.
+func changedMarkdownFiles(sctx *pipeline.StepContext, worktree *os.Root, startHead string) ([]markdownEdit, error) {
 	tracked, err := git.RunRaw(sctx.Ctx, sctx.WorkDir, "diff", "--name-only", "--no-renames", "-z", startHead)
 	if err != nil {
 		return nil, fmt.Errorf("list changed files: %w", err)
@@ -85,10 +94,18 @@ func changedMarkdownFiles(sctx *pipeline.StepContext, startHead string) ([]markd
 			continue
 		}
 		seen[name] = true
-		after, err := os.ReadFile(filepath.Join(sctx.WorkDir, filepath.FromSlash(name)))
+		file := filepath.FromSlash(name)
+		info, err := worktree.Lstat(file)
 		if os.IsNotExist(err) {
 			continue
 		}
+		if err != nil {
+			return nil, fmt.Errorf("read %s: %w", name, err)
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			continue
+		}
+		after, err := readRegular(worktree, file)
 		if err != nil {
 			return nil, fmt.Errorf("read %s: %w", name, err)
 		}
@@ -105,6 +122,17 @@ func changedMarkdownFiles(sctx *pipeline.StepContext, startHead string) ([]markd
 		edits = append(edits, edit)
 	}
 	return edits, nil
+}
+
+// readRegular returns what the file name in dir holds. It refuses anything at
+// the name but a regular file.
+func readRegular(dir *os.Root, name string) ([]byte, error) {
+	f, _, err := nofollow.OpenFile(dir, name)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return io.ReadAll(f)
 }
 
 func isMarkdownPath(name string) bool {

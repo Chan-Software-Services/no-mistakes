@@ -2,6 +2,7 @@ package steps
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -10,11 +11,13 @@ import (
 	"strings"
 
 	"github.com/kunchenguid/no-mistakes/internal/git"
+	"github.com/kunchenguid/no-mistakes/internal/launcher"
 	"github.com/kunchenguid/no-mistakes/internal/pipeline"
 	"github.com/kunchenguid/no-mistakes/internal/safeurl"
 	"github.com/kunchenguid/no-mistakes/internal/scm"
 	"github.com/kunchenguid/no-mistakes/internal/shellenv"
 	"github.com/kunchenguid/no-mistakes/internal/winproc"
+	"github.com/kunchenguid/no-mistakes/internal/worktrees"
 )
 
 func envValue(env []string, key string) (string, bool) {
@@ -147,14 +150,15 @@ func missingFromCustomPath(env []string, name string) string {
 // When sctx.Env overrides PATH, the binary is resolved from the overridden PATH
 // so that tests can inject fake binaries without modifying the process environment.
 func stepCmd(sctx *pipeline.StepContext, name string, args ...string) *exec.Cmd {
-	return stepCmdContext(sctx, sctx.Ctx, name, args...)
+	return stepCmdIn(sctx, sctx.Ctx, sctx.WorkDir, name, args...)
 }
 
-func stepCmdContext(sctx *pipeline.StepContext, ctx context.Context, name string, args ...string) *exec.Cmd {
+// stepCmdIn is stepCmd for a command that runs under ctx and starts in dir.
+func stepCmdIn(sctx *pipeline.StepContext, ctx context.Context, dir, name string, args ...string) *exec.Cmd {
 	resolved := name
 	missingFromPath := false
 	if len(sctx.Env) > 0 && !hasExecutablePathSeparator(name) {
-		if candidate := findInCustomPath(sctx.WorkDir, sctx.Env, name); candidate != "" {
+		if candidate := findInCustomPath(dir, sctx.Env, name); candidate != "" {
 			resolved = candidate
 		} else if _, ok := envValue(sctx.Env, "PATH"); ok {
 			resolved = missingFromCustomPath(sctx.Env, name)
@@ -162,7 +166,7 @@ func stepCmdContext(sctx *pipeline.StepContext, ctx context.Context, name string
 		}
 	}
 	cmd := exec.CommandContext(ctx, resolved, args...)
-	cmd.Dir = sctx.WorkDir
+	cmd.Dir = dir
 	winproc.Harden(cmd)
 	if env := stepEnvironment(sctx); env != nil {
 		cmd.Env = env
@@ -194,14 +198,57 @@ func stepGitRun(sctx *pipeline.StepContext, args ...string) (string, error) {
 
 // stepGitRunRaw preserves NUL-delimited paths and porcelain status columns.
 func stepGitRunRaw(sctx *pipeline.StepContext, args ...string) (string, error) {
-	cmd := stepCmd(sctx, "git", args...)
-	cmd.Env = git.NonInteractiveEnvFrom(cmd.Env, sctx.WorkDir)
+	return stepGitRunRawIn(sctx, sctx.WorkDir, args...)
+}
+
+// remoteGitDir is where a step runs the git that reaches a remote: the run's
+// gate repository, and the worktree only where the run has no gate, as in unit
+// tests and eval. Such a command names a commit by its id, since the gate's HEAD
+// is not the run's.
+func remoteGitDir(sctx *pipeline.StepContext) string {
+	if sctx.GateDir != "" {
+		return sctx.GateDir
+	}
+	return sctx.WorkDir
+}
+
+// stepGateGitRun is stepGitRun in remoteGitDir.
+func stepGateGitRun(sctx *pipeline.StepContext, args ...string) (string, error) {
+	out, err := stepGitRunRawIn(sctx, remoteGitDir(sctx), args...)
+	return strings.TrimSpace(out), err
+}
+
+// stepGitRunRawIn runs git in dir, which it names to git when dir is the gate, so
+// that a bare repository is opened under safe.bareRepository=explicit too.
+func stepGitRunRawIn(sctx *pipeline.StepContext, dir string, args ...string) (string, error) {
+	argv := args
+	if dir == sctx.GateDir && dir != "" {
+		argv = append([]string{"--git-dir=" + dir}, args...)
+	}
+	// Git in the worktree starts as a project command does. Git in the gate
+	// keeps its login.
+	var run launcher.Run
+	if sctx.WorkDir != "" && worktrees.Contains(sctx.WorkDir, dir) {
+		if sctx.GateDir != "" {
+			if err := git.RefuseRemoteInWorktree(args); err != nil {
+				return "", err
+			}
+		}
+		run = launcher.Run{Dir: sctx.WorkDir, Path: sctx.Config.CommandLauncher}
+	}
+	cmd := stepCmd(sctx, "git", argv...)
+	cmd.Dir = dir
+	cmd.Env = git.NonInteractiveEnvFrom(cmd.Env, dir)
+	if err := run.Wrap(cmd); err != nil {
+		return "", fmt.Errorf("git %s: %w", safeurl.RedactText(strings.Join(args, " ")), err)
+	}
 	out, err := cmd.Output()
 	if err != nil {
 		stderr := ""
 		if ee, ok := err.(*exec.ExitError); ok {
 			stderr = strings.TrimSpace(string(ee.Stderr))
 		}
+		err = run.Refusal(cmd, err, safeurl.RedactText(stderr))
 		return "", fmt.Errorf("git %s: %w: %s", safeurl.RedactText(strings.Join(args, " ")), err, safeurl.RedactText(stderr))
 	}
 	return string(out), nil
@@ -211,11 +258,12 @@ func stepGitHeadSHA(sctx *pipeline.StepContext) (string, error) {
 	return stepGitRun(sctx, "rev-parse", "HEAD")
 }
 
-// stepGitPushCommit pushes an explicit commit to a remote ref with the
-// StepContext's environment, mirroring git.PushCommit's argument assembly. The
-// explicit source SHA (rather than HEAD) is what lets a caller publish exactly
-// the commit it verified, even if the worktree moves underneath it.
-func stepGitPushCommit(sctx *pipeline.StepContext, remote, commitSHA, ref, expectedSHA string, forceWithLease bool) error {
+// stepGatePushCommit pushes an explicit commit to a remote ref from
+// remoteGitDir with the StepContext's environment, mirroring git.PushCommit's
+// argument assembly. The explicit source SHA (rather than HEAD) is what lets a
+// caller publish exactly the commit it verified, even if the worktree moves
+// underneath it.
+func stepGatePushCommit(sctx *pipeline.StepContext, remote, commitSHA, ref, expectedSHA string, forceWithLease bool) error {
 	args := []string{"push", remote}
 	if forceWithLease {
 		if expectedSHA != "" {
@@ -225,24 +273,47 @@ func stepGitPushCommit(sctx *pipeline.StepContext, remote, commitSHA, ref, expec
 		}
 	}
 	args = append(args, commitSHA+":"+ref)
-	_, err := stepGitRun(sctx, args...)
+	_, err := stepGateGitRun(sctx, args...)
 	return err
 }
 
-// stepCLIAvailable checks whether the provider CLI binary is available,
-// respecting any custom PATH in sctx.Env.
-func stepCLIAvailable(sctx *pipeline.StepContext, provider scm.Provider) bool {
-	return stepExecutableAvailable(sctx, provider.CLIName())
+// providerDir is where a run's provider CLIs start. On a gate that keeps its
+// refs as reftable, and on any gate when a launcher is set, that is the gate's
+// forge directory, so that no CLI, and no git it starts, meets the worktree, a
+// bare repository or reftable. Otherwise, and without a gate, it is the
+// worktree.
+func providerDir(sctx *pipeline.StepContext) (string, error) {
+	if sctx.GateDir == "" {
+		return sctx.WorkDir, nil
+	}
+	if sctx.Config == nil || sctx.Config.CommandLauncher == "" {
+		tables, err := git.HasReftables(sctx.GateDir)
+		if err != nil {
+			return "", err
+		}
+		if !tables {
+			return sctx.WorkDir, nil
+		}
+	}
+	return git.ForgeDir(sctx.Ctx, sctx.GateDir)
 }
 
-func stepExecutableAvailable(sctx *pipeline.StepContext, name string) bool {
+// stepCLIAvailable checks whether the provider CLI binary is available to a
+// command that starts in dir, respecting any custom PATH in sctx.Env.
+func stepCLIAvailable(sctx *pipeline.StepContext, dir string, provider scm.Provider) bool {
+	return stepExecutableAvailable(sctx, dir, provider.CLIName())
+}
+
+// stepExecutableAvailable is stepCLIAvailable for an executable's name or path;
+// a relative path is looked for under dir.
+func stepExecutableAvailable(sctx *pipeline.StepContext, dir, name string) bool {
 	if name == "" {
 		return false
 	}
 	if hasExecutablePathSeparator(name) {
 		candidate := name
-		if !filepath.IsAbs(candidate) && sctx.WorkDir != "" {
-			candidate = filepath.Join(sctx.WorkDir, candidate)
+		if !filepath.IsAbs(candidate) && dir != "" {
+			candidate = filepath.Join(dir, candidate)
 		}
 		fi, err := os.Stat(candidate)
 		return err == nil && pathCandidateUsable(runtime.GOOS, candidate, fi)
@@ -251,7 +322,7 @@ func stepExecutableAvailable(sctx *pipeline.StepContext, name string) bool {
 		_, err := exec.LookPath(name)
 		return err == nil
 	}
-	if candidate := findInCustomPath(sctx.WorkDir, sctx.Env, name); candidate != "" {
+	if candidate := findInCustomPath(dir, sctx.Env, name); candidate != "" {
 		return true
 	}
 	_, ok := envValue(sctx.Env, "PATH")
@@ -273,28 +344,26 @@ func stepAuthConfigured(sctx *pipeline.StepContext, provider scm.Provider) bool 
 	if len(args) == 0 {
 		return false
 	}
-	cmd := stepCmd(sctx, args[0], args[1:]...)
-	return cmd.Run() == nil
-}
-
-// runShellCommand executes a shell command and returns stdout+stderr, exit code, and error.
-// A non-zero exit code is not treated as an error - only exec failures return error.
-func runShellCommand(ctx context.Context, dir, cmdStr string) (string, int, error) {
-	return runShellCommandWithEnv(ctx, dir, nil, cmdStr)
-}
-
-func runStepShellCommand(sctx *pipeline.StepContext, cmdStr string) (string, int, error) {
-	return runShellCommandWithProcessEnv(sctx.Ctx, sctx.WorkDir, stepEnvironment(sctx), cmdStr)
-}
-
-func runShellCommandWithEnv(ctx context.Context, dir string, env []string, cmdStr string) (string, int, error) {
-	if len(env) > 0 {
-		env = mergeEnv(env)
+	dir, err := providerDir(sctx)
+	if err != nil {
+		return false
 	}
-	return runShellCommandWithProcessEnv(ctx, dir, env, cmdStr)
+	return stepCmdIn(sctx, sctx.Ctx, dir, args[0], args[1:]...).Run() == nil
 }
 
-func runShellCommandWithProcessEnv(ctx context.Context, dir string, env []string, cmdStr string) (string, int, error) {
+// runStepShellCommand runs one command the repository's config names, through
+// the machine's command_launcher when there is one. Every such command starts
+// here.
+func runStepShellCommand(sctx *pipeline.StepContext, cmdStr string) (string, int, error) {
+	run := launcher.Run{Dir: sctx.WorkDir, Path: sctx.Config.CommandLauncher}
+	return runShellCommandWithProcessEnv(sctx.Ctx, sctx.WorkDir, stepEnvironment(sctx), run, cmdStr)
+}
+
+// runShellCommandWithProcessEnv runs a shell command and returns its
+// stdout+stderr and exit code. A non-zero exit code is not an error: the error
+// is for a command that could not be started, a *launcher.RefusedError among
+// them.
+func runShellCommandWithProcessEnv(ctx context.Context, dir string, env []string, run launcher.Run, cmdStr string) (string, int, error) {
 	var cmd *exec.Cmd
 	if runtime.GOOS == "windows" {
 		cmd = exec.CommandContext(ctx, "cmd.exe", "/c", cmdStr)
@@ -306,7 +375,15 @@ func runShellCommandWithProcessEnv(ctx context.Context, dir string, env []string
 	if env != nil {
 		cmd.Env = env
 	}
+	if err := run.Wrap(cmd); err != nil {
+		return "", -1, err
+	}
 	out, err := shellenv.CombinedOutputShellCommand(cmd)
+	// A launcher's refusal is an exit code too, so it is read first.
+	var refused *launcher.RefusedError
+	if refusal := run.Refusal(cmd, err, string(out)); errors.As(refusal, &refused) {
+		return string(out), -1, refusal
+	}
 	if err != nil {
 		if ee, ok := err.(*exec.ExitError); ok {
 			return string(out), ee.ExitCode(), nil

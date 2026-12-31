@@ -5,12 +5,43 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/kunchenguid/no-mistakes/internal/testgit"
 )
+
+// The common directory is not taken from a commondir file that is a link. A
+// repository reached through a link resolves as before.
+func TestResolveCommonDirReadsNoCommondirThroughALink(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("needs Unix symlinks")
+	}
+	repo := t.TempDir()
+	gitDir := filepath.Join(repo, ".git")
+	if err := os.Mkdir(gitDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	through := filepath.Join(t.TempDir(), "linked-repo")
+	if err := os.Symlink(repo, through); err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := resolveCommonDir(through, ""); !ok || got != filepath.Join(through, ".git") {
+		t.Fatalf("through a linked repository: %q %v", got, ok)
+	}
+	outside := filepath.Join(t.TempDir(), "outside")
+	if err := os.WriteFile(outside, []byte(t.TempDir()+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(gitDir, "commondir")); err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := resolveCommonDir(repo, ""); ok {
+		t.Fatalf("took the common directory %q through a link", got)
+	}
+}
 
 // TestRunClearsStaleMaintenanceLock checks, with real git, that a product git
 // call which can start auto-maintenance first removes an

@@ -3,7 +3,9 @@ package gate
 import (
 	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -121,9 +123,9 @@ func InitWithFork(ctx context.Context, d *db.DB, p *paths.Paths, workDir, forkUR
 
 	// Redact embedded credentials for everything that is persisted, logged, or
 	// surfaced to the user. The bare gate keeps the full credentialled URL on
-	// its "origin" remote via provisionGate below so worktrees carved from it
-	// can still authenticate pushes; the push step resolves that credential
-	// from the worktree at run time instead of trusting the DB copy.
+	// its "origin" remote via provisionGate below. The push runs in the gate and
+	// reads the gate's "origin", so it can still authenticate although the DB
+	// copy is redacted.
 	redactedUpstreamURL := safeurl.Redact(upstreamURL)
 
 	id := repoID(absRoot)
@@ -132,15 +134,25 @@ func InitWithFork(ctx context.Context, d *db.DB, p *paths.Paths, workDir, forkUR
 	}
 	bareDir := p.RepoDir(id)
 
+	// A failed call tears down only a gate that it creates. One that is there
+	// already, even without a record, may be in use by another process.
+	_, statErr := os.Stat(bareDir)
+	createdGate := existing == nil && errors.Is(statErr, fs.ErrNotExist)
+
 	// Provision (or repair) the on-disk gate. This is idempotent.
 	if err := provisionGate(ctx, bareDir, absRoot, upstreamURL, p.ReposDir(), existing != nil); err != nil {
-		// Only tear down a gate we created in this call; never destroy an
-		// already-initialized gate when a repair pass fails.
-		if existing == nil {
+		if createdGate {
 			if remoteURL, remoteErr := git.GetRemoteURL(ctx, absRoot, RemoteName); remoteErr == nil && remoteURL == bareDir {
 				git.RemoveRemote(ctx, absRoot, RemoteName)
 			}
 			os.RemoveAll(bareDir)
+		}
+		// Nothing else clears a directory without a record that init cannot
+		// mend: eject needs the record.
+		var broken gateDirError
+		if existing == nil && statErr == nil && errors.As(err, &broken) {
+			err = fmt.Errorf("%w\n\n%s has no record, so init leaves it in place.\n"+
+				"If no other no-mistakes command is using it, delete %s and run init again.", err, bareDir, bareDir)
 		}
 		return nil, false, err
 	}
@@ -165,9 +177,10 @@ func InitWithFork(ctx context.Context, d *db.DB, p *paths.Paths, workDir, forkUR
 	// Insert repo record with deterministic ID.
 	repo, err := d.InsertRepoWithIDAndFork(id, absRoot, redactedUpstreamURL, forkURL, branch)
 	if err != nil {
-		// Rollback: remove remote and bare repo.
-		git.RemoveRemote(ctx, absRoot, RemoteName)
-		os.RemoveAll(bareDir)
+		if createdGate {
+			git.RemoveRemote(ctx, absRoot, RemoteName)
+			os.RemoveAll(bareDir)
+		}
 		return nil, false, fmt.Errorf("insert repo: %w", err)
 	}
 
@@ -192,10 +205,36 @@ func validateForkRouting(ctx context.Context, upstreamURL, forkURL string) error
 // the working repo to the gate and the gate to its upstream. Every step is
 // idempotent so this doubles as the repair path for re-running init.
 func provisionGate(ctx context.Context, bareDir, absRoot, upstreamURL, reposDir string, refresh bool) error {
-	// Create the bare repo. git init --bare is a no-op on an existing one.
-	if err := git.InitBare(ctx, bareDir); err != nil {
-		return fmt.Errorf("create bare repo: %w", err)
+	// Create the bare repo and configure it under one hold of the gate's ref
+	// lock. git init --bare keeps an existing one.
+	configuring := false
+	err := git.InitBareWith(ctx, bareDir, func() error {
+		configuring = true
+		return configureGate(ctx, bareDir, upstreamURL)
+	})
+	if err != nil {
+		if !configuring {
+			err = fmt.Errorf("create bare repo: %w", err)
+		}
+		return gateDirError{err}
 	}
+
+	if err := ensureWorkingRemote(ctx, absRoot, bareDir, reposDir, refresh); err != nil {
+		return fmt.Errorf("add remote: %w", err)
+	}
+
+	return nil
+}
+
+// gateDirError is a failure to set up the bare repo itself, not the working
+// repository's remote to it.
+type gateDirError struct{ error }
+
+func (e gateDirError) Unwrap() error { return e.error }
+
+// configureGate applies the gate's own settings to the bare repo: push options,
+// hooks, hook-path isolation, and the origin remote.
+func configureGate(ctx context.Context, bareDir, upstreamURL string) error {
 	if _, err := git.RunBare(ctx, bareDir, "config", "receive.advertisePushOptions", "true"); err != nil {
 		return fmt.Errorf("enable push options: %w", err)
 	}
@@ -221,10 +260,6 @@ func provisionGate(ctx context.Context, bareDir, absRoot, upstreamURL, reposDir 
 	// context from detached worktrees created from the gate.
 	if err := git.EnsureRemote(ctx, bareDir, "origin", upstreamURL); err != nil {
 		return fmt.Errorf("add gate origin remote: %w", err)
-	}
-
-	if err := ensureWorkingRemote(ctx, absRoot, bareDir, reposDir, refresh); err != nil {
-		return fmt.Errorf("add remote: %w", err)
 	}
 
 	return nil
@@ -316,9 +351,11 @@ func Eject(ctx context.Context, d *db.DB, p *paths.Paths, workDir string) (*db.R
 	// Remove remote from working repo (non-fatal).
 	_ = git.RemoveRemote(ctx, absRoot, RemoteName)
 
-	// Delete bare repo.
-	bareDir := p.RepoDir(repo.ID)
-	os.RemoveAll(bareDir)
+	// Delete bare repo. A conversion of its refs may hold a copy of it, so the
+	// gate is taken from its path before it is deleted.
+	if err := git.RemoveGate(p.RepoDir(repo.ID)); err != nil {
+		slog.Warn("remove the gate failed", "repo_id", repo.ID, "error", err)
+	}
 
 	// Delete worktrees for this repo. This happens before the repo record is
 	// deleted, because in a configured root the run rows are what identify

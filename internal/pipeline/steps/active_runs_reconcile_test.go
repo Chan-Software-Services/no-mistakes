@@ -139,6 +139,7 @@ func setupCIGateReconcileTest(t *testing.T) (*db.DB, *paths.Paths, *db.Run, *db.
 	if err := os.WriteFile(statePath, []byte("OPEN\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	withGate(t, p, repo.ID, dir)
 	env := fakeCLIEnv(binDir, map[string]string{
 		"FAKE_CLI_MODE":        "ci-gh-reconcile",
 		"FAKE_CLI_STATE_PATH":  statePath,

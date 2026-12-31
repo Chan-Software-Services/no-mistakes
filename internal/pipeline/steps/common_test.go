@@ -17,6 +17,7 @@ import (
 	"github.com/kunchenguid/no-mistakes/internal/db"
 	"github.com/kunchenguid/no-mistakes/internal/forgecontext"
 	"github.com/kunchenguid/no-mistakes/internal/git"
+	"github.com/kunchenguid/no-mistakes/internal/launcher"
 	"github.com/kunchenguid/no-mistakes/internal/pipeline"
 	"github.com/kunchenguid/no-mistakes/internal/pipeline/steps/internal/stepstest"
 	"github.com/kunchenguid/no-mistakes/internal/runenv"
@@ -29,7 +30,7 @@ func TestCopyDirContents_PreservesGitRepo(t *testing.T) {
 	template, _, wantHead := stepstest.GitRepoTemplate(t)
 
 	dir := t.TempDir()
-	if err := copyDirContents(template, dir); err != nil {
+	if err := copyDirContents(filesystem{}, filesystem{}, template, dir); err != nil {
 		t.Fatal(err)
 	}
 
@@ -104,229 +105,12 @@ func TestResolveBaseSHA_ZeroNoDefaultBranch(t *testing.T) {
 	}
 }
 
-func TestResolveDefaultBranchTipSHA_FetchesRemoteTip(t *testing.T) {
-	t.Parallel()
-
-	upstream := t.TempDir()
-	gitCmd(t, upstream, "init", "--bare")
-
-	seed := t.TempDir()
-	gitCmd(t, seed, "init")
-	gitCmd(t, seed, "config", "user.name", "test")
-	gitCmd(t, seed, "config", "user.email", "test@test.com")
-	gitCmd(t, seed, "checkout", "-b", "main")
-	if err := os.WriteFile(filepath.Join(seed, "base.txt"), []byte("base\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	gitCmd(t, seed, "add", "base.txt")
-	gitCmd(t, seed, "commit", "-m", "base")
-	gitCmd(t, seed, "remote", "add", "origin", upstream)
-	gitCmd(t, seed, "push", "origin", "main")
-
-	workDir := t.TempDir()
-	gitCmd(t, workDir, "clone", upstream, ".")
-	gitCmd(t, workDir, "checkout", "-b", "feature", "origin/main")
-
-	updater := t.TempDir()
-	gitCmd(t, updater, "clone", upstream, ".")
-	gitCmd(t, updater, "config", "user.name", "test")
-	gitCmd(t, updater, "config", "user.email", "test@test.com")
-	gitCmd(t, updater, "checkout", "main")
-	if err := os.WriteFile(filepath.Join(updater, "base.txt"), []byte("base updated\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	gitCmd(t, updater, "add", "base.txt")
-	gitCmd(t, updater, "commit", "-m", "main update")
-	remoteTip := gitCmd(t, updater, "rev-parse", "HEAD")
-	gitCmd(t, updater, "push", "origin", "main")
-
-	staleOriginTip := gitCmd(t, workDir, "rev-parse", "origin/main")
-	if staleOriginTip == remoteTip {
-		t.Fatal("expected origin/main to be stale before resolveDefaultBranchTipSHA")
-	}
-
-	tip, resolved := resolveDefaultBranchTip(context.Background(), workDir, upstream, staleOriginTip, "main")
-	if !resolved {
-		t.Fatal("resolveDefaultBranchTip reported unresolved after fetching remote tip")
-	}
-	if tip != remoteTip {
-		t.Fatalf("resolveDefaultBranchTip = %q, want remote tip %q", tip, remoteTip)
-	}
-	got := resolveDefaultBranchTipSHA(context.Background(), workDir, upstream, staleOriginTip, "main")
-	if got != remoteTip {
-		t.Fatalf("resolveDefaultBranchTipSHA = %q, want remote tip %q", got, remoteTip)
-	}
-
-	fetchedOriginTip := gitCmd(t, workDir, "rev-parse", "origin/main")
-	if fetchedOriginTip != remoteTip {
-		t.Fatalf("origin/main after resolve = %q, want %q", fetchedOriginTip, remoteTip)
-	}
-}
-
-func TestResolveDefaultBranchTipSHA_UsesMatchingRemoteName(t *testing.T) {
-	t.Parallel()
-
-	upstream := t.TempDir()
-	gitCmd(t, upstream, "init", "--bare")
-
-	seed := t.TempDir()
-	gitCmd(t, seed, "init")
-	gitCmd(t, seed, "config", "user.name", "test")
-	gitCmd(t, seed, "config", "user.email", "test@test.com")
-	gitCmd(t, seed, "checkout", "-b", "main")
-	if err := os.WriteFile(filepath.Join(seed, "base.txt"), []byte("base\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	gitCmd(t, seed, "add", "base.txt")
-	gitCmd(t, seed, "commit", "-m", "base")
-	gitCmd(t, seed, "remote", "add", "upstream", upstream)
-	gitCmd(t, seed, "push", "upstream", "main")
-
-	workDir := t.TempDir()
-	gitCmd(t, workDir, "clone", upstream, ".")
-	gitCmd(t, workDir, "remote", "rename", "origin", "upstream")
-	gitCmd(t, workDir, "checkout", "-b", "feature", "upstream/main")
-
-	updater := t.TempDir()
-	gitCmd(t, updater, "clone", upstream, ".")
-	gitCmd(t, updater, "config", "user.name", "test")
-	gitCmd(t, updater, "config", "user.email", "test@test.com")
-	gitCmd(t, updater, "checkout", "main")
-	if err := os.WriteFile(filepath.Join(updater, "base.txt"), []byte("base updated\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	gitCmd(t, updater, "add", "base.txt")
-	gitCmd(t, updater, "commit", "-m", "main update")
-	remoteTip := gitCmd(t, updater, "rev-parse", "HEAD")
-	gitCmd(t, updater, "push", "origin", "main")
-
-	staleRemoteTip := gitCmd(t, workDir, "rev-parse", "upstream/main")
-	if staleRemoteTip == remoteTip {
-		t.Fatal("expected upstream/main to be stale before resolveDefaultBranchTipSHA")
-	}
-
-	got := resolveDefaultBranchTipSHA(context.Background(), workDir, upstream, staleRemoteTip, "main")
-	if got != remoteTip {
-		t.Fatalf("resolveDefaultBranchTipSHA = %q, want remote tip %q", got, remoteTip)
-	}
-
-	fetchedRemoteTip := gitCmd(t, workDir, "rev-parse", "upstream/main")
-	if fetchedRemoteTip != remoteTip {
-		t.Fatalf("upstream/main after resolve = %q, want %q", fetchedRemoteTip, remoteTip)
-	}
-}
-
-func TestResolveDefaultBranchTipSHA_FetchFailureAvoidsStaleOriginRef(t *testing.T) {
-	t.Parallel()
-
-	upstream := t.TempDir()
-	gitCmd(t, upstream, "init", "--bare")
-
-	seed := t.TempDir()
-	gitCmd(t, seed, "init")
-	gitCmd(t, seed, "config", "user.name", "test")
-	gitCmd(t, seed, "config", "user.email", "test@test.com")
-	gitCmd(t, seed, "checkout", "-b", "main")
-	if err := os.WriteFile(filepath.Join(seed, "base.txt"), []byte("base\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	gitCmd(t, seed, "add", "base.txt")
-	gitCmd(t, seed, "commit", "-m", "base")
-	gitCmd(t, seed, "remote", "add", "origin", upstream)
-	gitCmd(t, seed, "push", "origin", "main")
-
-	workDir := t.TempDir()
-	gitCmd(t, workDir, "init")
-	gitCmd(t, workDir, "config", "user.name", "test")
-	gitCmd(t, workDir, "config", "user.email", "test@test.com")
-	gitCmd(t, workDir, "remote", "add", "origin", upstream)
-	gitCmd(t, workDir, "fetch", "origin", "+refs/heads/main:refs/remotes/origin/main")
-	gitCmd(t, workDir, "checkout", "-b", "feature", "origin/main")
-	staleOriginTip := gitCmd(t, workDir, "rev-parse", "origin/main")
-	gitCmd(t, workDir, "remote", "set-url", "origin", filepath.Join(upstream, "missing"))
-
-	fallbackBaseSHA := "abc123"
-	tip, resolved := resolveDefaultBranchTip(context.Background(), workDir, upstream, fallbackBaseSHA, "main")
-	if resolved {
-		t.Fatal("resolveDefaultBranchTip reported resolved after fetch failure")
-	}
-	if tip != fallbackBaseSHA {
-		t.Fatalf("resolveDefaultBranchTip = %q, want fallback base %q when fetch fails", tip, fallbackBaseSHA)
-	}
-	got := resolveDefaultBranchTipSHA(context.Background(), workDir, upstream, fallbackBaseSHA, "main")
-	if got != fallbackBaseSHA {
-		t.Fatalf("resolveDefaultBranchTipSHA = %q, want fallback base %q when fetch fails", got, fallbackBaseSHA)
-	}
-	if got == staleOriginTip {
-		t.Fatalf("resolveDefaultBranchTipSHA reused stale origin/main %q after fetch failure", got)
-	}
-}
-
-func TestResolveDefaultBranchTipSHA_FetchFailureAvoidsStaleLocalBranch(t *testing.T) {
-	t.Parallel()
-
-	upstream := t.TempDir()
-	gitCmd(t, upstream, "init", "--bare")
-
-	seed := t.TempDir()
-	gitCmd(t, seed, "init")
-	gitCmd(t, seed, "config", "user.name", "test")
-	gitCmd(t, seed, "config", "user.email", "test@test.com")
-	gitCmd(t, seed, "checkout", "-b", "main")
-	if err := os.WriteFile(filepath.Join(seed, "base.txt"), []byte("base\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	gitCmd(t, seed, "add", "base.txt")
-	gitCmd(t, seed, "commit", "-m", "base")
-	gitCmd(t, seed, "remote", "add", "origin", upstream)
-	gitCmd(t, seed, "push", "origin", "main")
-
-	workDir := t.TempDir()
-	gitCmd(t, workDir, "clone", upstream, ".")
-	gitCmd(t, workDir, "checkout", "main")
-
-	updater := t.TempDir()
-	gitCmd(t, updater, "clone", upstream, ".")
-	gitCmd(t, updater, "config", "user.name", "test")
-	gitCmd(t, updater, "config", "user.email", "test@test.com")
-	gitCmd(t, updater, "checkout", "main")
-	if err := os.WriteFile(filepath.Join(updater, "base.txt"), []byte("base updated\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	gitCmd(t, updater, "add", "base.txt")
-	gitCmd(t, updater, "commit", "-m", "main update")
-	remoteTip := gitCmd(t, updater, "rev-parse", "HEAD")
-	gitCmd(t, updater, "push", "origin", "main")
-
-	staleLocalTip := gitCmd(t, workDir, "rev-parse", "main")
-	if staleLocalTip == remoteTip {
-		t.Fatal("expected local main to be stale before resolveDefaultBranchTipSHA")
-	}
-	gitCmd(t, workDir, "remote", "set-url", "origin", filepath.Join(upstream, "missing"))
-
-	fallbackBaseSHA := "abc123"
-	tip, resolved := resolveDefaultBranchTip(context.Background(), workDir, upstream, fallbackBaseSHA, "main")
-	if resolved {
-		t.Fatal("resolveDefaultBranchTip reported resolved after fetch failure")
-	}
-	if tip != fallbackBaseSHA {
-		t.Fatalf("resolveDefaultBranchTip = %q, want fallback base %q when fetch fails", tip, fallbackBaseSHA)
-	}
-	got := resolveDefaultBranchTipSHA(context.Background(), workDir, upstream, fallbackBaseSHA, "main")
-	if got != fallbackBaseSHA {
-		t.Fatalf("resolveDefaultBranchTipSHA = %q, want fallback base %q when fetch fails", got, fallbackBaseSHA)
-	}
-	if got == staleLocalTip {
-		t.Fatalf("resolveDefaultBranchTipSHA reused stale local main %q after fetch failure", got)
-	}
-}
-
 func TestRunShellCommand(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 
 	t.Run("success", func(t *testing.T) {
-		out, code, err := runShellCommand(context.Background(), dir, "echo hello")
+		out, code, err := runShellCommandWithProcessEnv(context.Background(), dir, nil, launcher.Run{}, "echo hello")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -339,7 +123,7 @@ func TestRunShellCommand(t *testing.T) {
 	})
 
 	t.Run("nonzero exit", func(t *testing.T) {
-		_, code, err := runShellCommand(context.Background(), dir, "exit 42")
+		_, code, err := runShellCommandWithProcessEnv(context.Background(), dir, nil, launcher.Run{}, "exit 42")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -365,7 +149,7 @@ func TestStepCLIAvailable_ResolvesExecutableSuffixFromCustomPath(t *testing.T) {
 		}),
 	}
 
-	if !stepCLIAvailable(sctx, scm.ProviderGitHub) {
+	if !stepCLIAvailable(sctx, sctx.WorkDir, scm.ProviderGitHub) {
 		t.Fatal("expected gh to be available from custom PATH")
 	}
 
@@ -393,7 +177,7 @@ func TestStepExecutableAvailable_ResolvesRelativePathFromWorkDir(t *testing.T) {
 		name += ".exe"
 	}
 	sctx := &pipeline.StepContext{Ctx: context.Background(), WorkDir: workDir}
-	if !stepExecutableAvailable(sctx, name) {
+	if !stepExecutableAvailable(sctx, sctx.WorkDir, name) {
 		t.Fatalf("expected configured executable %q to resolve from the step worktree", name)
 	}
 }
@@ -413,7 +197,7 @@ func TestStepCLIAvailable_IgnoresNonExecutableFromCustomPath(t *testing.T) {
 		Env:     []string{"PATH=" + binDir},
 	}
 
-	if stepCLIAvailable(sctx, scm.ProviderGitHub) {
+	if stepCLIAvailable(sctx, sctx.WorkDir, scm.ProviderGitHub) {
 		t.Fatal("expected non-executable gh to be unavailable from custom PATH")
 	}
 
@@ -511,7 +295,7 @@ func TestStepCmd_ResolvesRelativeCustomPathFromWorkDir(t *testing.T) {
 		},
 	}
 
-	if !stepCLIAvailable(sctx, scm.ProviderGitHub) {
+	if !stepCLIAvailable(sctx, sctx.WorkDir, scm.ProviderGitHub) {
 		t.Fatal("expected gh to be available from workdir-relative custom PATH")
 	}
 

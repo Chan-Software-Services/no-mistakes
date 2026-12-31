@@ -11,10 +11,10 @@ import (
 	"github.com/kunchenguid/no-mistakes/internal/git"
 )
 
-// gateOptOutWorktree builds a bare gate repo whose default branch carries the
-// given .no-mistakes.yaml (empty string => no file), plus a linked worktree with
-// origin/main fetched, and returns (wtDir, trustedSHA).
-func gateOptOutWorktree(t *testing.T, repoYAML string) (string, string) {
+// gateOptOutRepo builds a bare gate repo whose default branch carries the given
+// .no-mistakes.yaml (empty string => no file), with origin/main fetched, and
+// returns (gateDir, trustedSHA).
+func gateOptOutRepo(t *testing.T, repoYAML string) (string, string) {
 	t.Helper()
 	ctx := context.Background()
 	src := filepath.Join(t.TempDir(), "src")
@@ -44,27 +44,22 @@ func gateOptOutWorktree(t *testing.T, repoYAML string) (string, string) {
 	gitCmd(t, src, "remote", "add", "origin", bare)
 	gitCmd(t, src, "push", "origin", "HEAD:refs/heads/main")
 
-	wt := filepath.Join(t.TempDir(), "wt")
-	headSHA := gitOutput(t, src, "rev-parse", "HEAD")
-	if err := git.WorktreeAdd(ctx, bare, wt, headSHA); err != nil {
-		t.Fatalf("WorktreeAdd: %v", err)
-	}
-	if err := git.FetchRemoteBranch(ctx, wt, "origin", "main"); err != nil {
+	if err := git.FetchRemoteBranch(ctx, bare, "origin", "main"); err != nil {
 		t.Fatalf("fetch main: %v", err)
 	}
-	sha, err := git.ResolveRef(ctx, wt, "refs/remotes/origin/main")
+	sha, err := git.ResolveRef(ctx, bare, "refs/remotes/origin/main")
 	if err != nil {
 		t.Fatalf("resolve main: %v", err)
 	}
-	return wt, sha
+	return bare, sha
 }
 
 // TestAssertGateTrustedConfigReadable_FileAbsentIsOK proves the common
 // ordinary-repo case: the trusted tree is readable and simply has no
 // .no-mistakes.yaml, which is NOT opted out and must NOT abort.
 func TestAssertGateTrustedConfigReadable_FileAbsentIsOK(t *testing.T) {
-	wt, sha := gateOptOutWorktree(t, "")
-	if err := assertGateTrustedConfigReadable(context.Background(), wt, "main", sha); err != nil {
+	gate, sha := gateOptOutRepo(t, "")
+	if err := assertGateTrustedConfigReadable(context.Background(), gate, "main", sha); err != nil {
 		t.Errorf("file legitimately absent must NOT abort, got: %v", err)
 	}
 }
@@ -72,12 +67,12 @@ func TestAssertGateTrustedConfigReadable_FileAbsentIsOK(t *testing.T) {
 // TestAssertGateTrustedConfigReadable_PresentAndParseableIsOK proves a readable,
 // parseable trusted config (opted out or not) does not abort.
 func TestAssertGateTrustedConfigReadable_PresentAndParseableIsOK(t *testing.T) {
-	wt, sha := gateOptOutWorktree(t, "disable_project_settings: true\n")
-	if err := assertGateTrustedConfigReadable(context.Background(), wt, "main", sha); err != nil {
+	gate, sha := gateOptOutRepo(t, "disable_project_settings: true\n")
+	if err := assertGateTrustedConfigReadable(context.Background(), gate, "main", sha); err != nil {
 		t.Errorf("present parseable trusted config must NOT abort, got: %v", err)
 	}
 	// And the value is honored trusted-only.
-	got := loadTrustedRepoConfig(context.Background(), wt, sha, "run")
+	got := loadTrustedRepoConfig(context.Background(), gate, sha, "run")
 	if got == nil || !got.DisableProjectSettings {
 		t.Errorf("trusted config must carry disable_project_settings=true, got %+v", got)
 	}
@@ -87,8 +82,8 @@ func TestAssertGateTrustedConfigReadable_PresentAndParseableIsOK(t *testing.T) {
 // security correction: an empty trustedSHA (fetch/resolve failure) must abort
 // LOUD, never silently become false.
 func TestAssertGateTrustedConfigReadable_FetchFailureAborts(t *testing.T) {
-	wt, _ := gateOptOutWorktree(t, "disable_project_settings: true\n")
-	err := assertGateTrustedConfigReadable(context.Background(), wt, "main", "")
+	gate, _ := gateOptOutRepo(t, "disable_project_settings: true\n")
+	err := assertGateTrustedConfigReadable(context.Background(), gate, "main", "")
 	if err == nil {
 		t.Fatal("empty trustedSHA (fetch failure) must abort")
 	}
@@ -100,8 +95,8 @@ func TestAssertGateTrustedConfigReadable_FetchFailureAborts(t *testing.T) {
 // TestAssertGateTrustedConfigReadable_NoDefaultBranchAborts proves an unknown
 // default branch (no trusted copy to read) aborts.
 func TestAssertGateTrustedConfigReadable_NoDefaultBranchAborts(t *testing.T) {
-	wt, sha := gateOptOutWorktree(t, "")
-	if err := assertGateTrustedConfigReadable(context.Background(), wt, "", sha); err == nil {
+	gate, sha := gateOptOutRepo(t, "")
+	if err := assertGateTrustedConfigReadable(context.Background(), gate, "", sha); err == nil {
 		t.Fatal("empty default branch must abort")
 	}
 }
@@ -110,17 +105,17 @@ func TestAssertGateTrustedConfigReadable_NoDefaultBranchAborts(t *testing.T) {
 // unresolvable commit (missing object / partial fetch) aborts rather than being
 // mistaken for a legitimately-absent file.
 func TestAssertGateTrustedConfigReadable_UnreadableCommitAborts(t *testing.T) {
-	wt, _ := gateOptOutWorktree(t, "")
+	gate, _ := gateOptOutRepo(t, "")
 	bogus := "0123456789abcdef0123456789abcdef01234567"
-	if err := assertGateTrustedConfigReadable(context.Background(), wt, "main", bogus); err == nil {
+	if err := assertGateTrustedConfigReadable(context.Background(), gate, "main", bogus); err == nil {
 		t.Fatal("an unreadable trusted commit must abort")
 	}
 }
 
 func TestAssertGateTrustedConfigReadable_PresentUnreadableBlobAborts(t *testing.T) {
-	wt, _ := gateOptOutWorktree(t, "")
+	gate, _ := gateOptOutRepo(t, "")
 	blobCmd := exec.Command("git", "hash-object", "-w", "--stdin")
-	blobCmd.Dir = wt
+	blobCmd.Dir = gate
 	blobCmd.Stdin = strings.NewReader("disable_project_settings: true\n")
 	blobOutput, err := blobCmd.CombinedOutput()
 	if err != nil {
@@ -129,27 +124,27 @@ func TestAssertGateTrustedConfigReadable_PresentUnreadableBlobAborts(t *testing.
 	blobSHA := strings.TrimSpace(string(blobOutput))
 
 	cmd := exec.Command("git", "mktree")
-	cmd.Dir = wt
+	cmd.Dir = gate
 	cmd.Stdin = strings.NewReader("100644 blob " + blobSHA + "\t.no-mistakes.yaml\n")
 	treeOutput, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("git mktree failed: %v\n%s", err, treeOutput)
 	}
 	treeSHA := strings.TrimSpace(string(treeOutput))
-	commitSHA := gitOutput(t, wt,
+	commitSHA := gitOutput(t, gate,
 		"-c", "user.name=Test",
 		"-c", "user.email=test@test.com",
 		"commit-tree", treeSHA, "-m", "missing blob",
 	)
-	objectsDir := gitOutput(t, wt, "rev-parse", "--git-path", "objects")
+	objectsDir := gitOutput(t, gate, "rev-parse", "--git-path", "objects")
 	if !filepath.IsAbs(objectsDir) {
-		objectsDir = filepath.Join(wt, objectsDir)
+		objectsDir = filepath.Join(gate, objectsDir)
 	}
 	if err := os.Remove(filepath.Join(objectsDir, blobSHA[:2], blobSHA[2:])); err != nil {
 		t.Fatalf("remove trusted config blob: %v", err)
 	}
 
-	err = assertGateTrustedConfigReadable(context.Background(), wt, "main", commitSHA)
+	err = assertGateTrustedConfigReadable(context.Background(), gate, "main", commitSHA)
 	if err == nil {
 		t.Fatal("a present but unreadable trusted config blob must abort")
 	}
@@ -161,8 +156,8 @@ func TestAssertGateTrustedConfigReadable_PresentUnreadableBlobAborts(t *testing.
 // TestAssertGateTrustedConfigReadable_UnparseableAborts proves a present but
 // malformed trusted .no-mistakes.yaml aborts (we cannot evaluate the boundary).
 func TestAssertGateTrustedConfigReadable_UnparseableAborts(t *testing.T) {
-	wt, sha := gateOptOutWorktree(t, "disable_project_settings: : : {{not yaml\n")
-	err := assertGateTrustedConfigReadable(context.Background(), wt, "main", sha)
+	gate, sha := gateOptOutRepo(t, "disable_project_settings: : : {{not yaml\n")
+	err := assertGateTrustedConfigReadable(context.Background(), gate, "main", sha)
 	if err == nil {
 		t.Fatal("unparseable trusted config must abort")
 	}
