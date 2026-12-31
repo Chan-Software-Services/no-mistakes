@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 
@@ -22,7 +23,7 @@ func guardGateControl(cmd *cobra.Command) error {
 	if !mutatesPipelineControl(cmd) {
 		return nil
 	}
-	result, err := classifyGateControlCaller(cmd.Context())
+	result, err := classifyGateControlCaller(cmd.Context(), repairsDaemon(cmd))
 	if err != nil {
 		return err
 	}
@@ -48,7 +49,19 @@ func mutatesPipelineControl(cmd *cobra.Command) bool {
 	}
 }
 
-func classifyGateControlCaller(ctx context.Context) (gatecontext.Result, error) {
+// repairsDaemon reports whether cmd manages the daemon itself, and so must not
+// be refused here because the daemon does not answer.
+func repairsDaemon(cmd *cobra.Command) bool {
+	switch cmd.CommandPath() {
+	case "no-mistakes daemon start", "no-mistakes daemon stop", "no-mistakes daemon restart",
+		"no-mistakes update":
+		return true
+	default:
+		return false
+	}
+}
+
+func classifyGateControlCaller(ctx context.Context, repairs bool) (gatecontext.Result, error) {
 	p, err := paths.New()
 	if err != nil {
 		return gatecontext.Result{}, fmt.Errorf("resolve paths: %w", err)
@@ -59,6 +72,9 @@ func classifyGateControlCaller(ctx context.Context) (gatecontext.Result, error) 
 	}
 	marker := gatecontext.MarkerPresent()
 	alive, runningErr := daemon.IsRunning(p)
+	if ipc.IsUnanswered(runningErr) && !repairs {
+		return gatecontext.Result{}, fmt.Errorf("inspect daemon for gate execution context: %w", runningErr)
+	}
 	if alive {
 		if runningErr != nil {
 			return gatecontext.Result{}, fmt.Errorf("inspect daemon for gate execution context: %w", runningErr)
@@ -82,14 +98,33 @@ func classifyGateControlCaller(ctx context.Context) (gatecontext.Result, error) 
 			Phase:            wire.Phase,
 		}, nil
 	}
-	// A stale/non-socket endpoint can make IsRunning return an error together
-	// with alive=false. There is no authenticated peer to query in that state;
-	// continue with canonical read-only topology so lifecycle repair commands
-	// retain their existing compatibility.
+	// A stale/non-socket endpoint, or a daemon that does not answer a repair
+	// command, makes IsRunning return an error together with alive=false. There
+	// is no authenticated peer to query in that state; continue with canonical
+	// read-only topology so lifecycle repair commands keep working.
+	req := gatecontext.Request{CWD: cwd, MarkerPresent: marker}
+	// A daemon that did not answer may still be alive, and `daemon stop`,
+	// `daemon restart` and `update` can end it, so the ancestry walk it cannot
+	// be asked for is made here from our own PID. A recorded daemon that is
+	// alive counts however the question to it failed.
+	if pid := daemon.RecordedDaemonPID(p); pid != 0 || ipc.IsUnanswered(runningErr) {
+		req.PeerPID = os.Getpid()
+		req.DaemonPID = pid
+	}
+	result, err := inspectRegisteredGates(ctx, p, req)
+	if err != nil && repairs && !errors.Is(err, gatecontext.ErrAncestry) {
+		// A database that cannot be read must not block the way out of a broken
+		// daemon. Every gate under this root then counts as registered, so a
+		// step's own worktree is still refused.
+		return (gatecontext.Inspector{Paths: p, RegistryUnreadable: true}).Inspect(ctx, req)
+	}
+	return result, err
+}
 
-	// No active daemon means there cannot be an active step ancestry. Consult
-	// the existing DB read-only so canonical topology still requires a
-	// registered gate and authorization itself performs no schema or state write.
+// inspectRegisteredGates consults the existing DB read-only, so canonical
+// topology still requires a registered gate and authorization itself performs
+// no schema or state write.
+func inspectRegisteredGates(ctx context.Context, p *paths.Paths, req gatecontext.Request) (gatecontext.Result, error) {
 	var database *db.DB
 	if opened, openErr := db.OpenReadOnly(p.DB()); openErr == nil {
 		database = opened
@@ -97,7 +132,7 @@ func classifyGateControlCaller(ctx context.Context) (gatecontext.Result, error) 
 	} else if !os.IsNotExist(openErr) {
 		return gatecontext.Result{}, fmt.Errorf("open gate registry read-only: %w", openErr)
 	}
-	return (gatecontext.Inspector{DB: database, Paths: p}).Inspect(ctx, gatecontext.Request{CWD: cwd, MarkerPresent: marker})
+	return (gatecontext.Inspector{DB: database, Paths: p}).Inspect(ctx, req)
 }
 
 func emitGateContextRefusal(cmd *cobra.Command, result gatecontext.Result) error {

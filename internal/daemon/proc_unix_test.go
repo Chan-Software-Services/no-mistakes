@@ -3,6 +3,8 @@
 package daemon
 
 import (
+	"fmt"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -100,6 +102,38 @@ func TestProcessRunningTreatsZombieAsNotRunning(t *testing.T) {
 	}
 
 	t.Fatalf("expected zombie pid %d to be treated as not running", cmd.Process.Pid)
+}
+
+// A killed process can be reaped between the signal that finds it and the ps
+// that reads its state, and ps then exits 1 for a process that is gone.
+func TestProcessRunningTreatsAProcessThatExitsDuringTheCheckAsNotRunning(t *testing.T) {
+	cmd := exec.Command("sleep", "60")
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start child: %v", err)
+	}
+	reaped := make(chan struct{})
+	go func() {
+		_ = cmd.Wait()
+		close(reaped)
+	}()
+	t.Cleanup(func() {
+		_ = cmd.Process.Kill()
+		<-reaped
+	})
+
+	// Stands in for ps: ends the process, waits until it is reaped, and then
+	// answers as ps does for a pid it does not find.
+	bin := t.TempDir()
+	script := fmt.Sprintf("#!/bin/sh\nkill -KILL %[1]d\nwhile kill -0 %[1]d 2>/dev/null; do :; done\nexit 1\n", cmd.Process.Pid)
+	if err := os.WriteFile(filepath.Join(bin, "ps"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	running, err := processRunning(cmd.Process.Pid)
+	if err != nil || running {
+		t.Fatalf("processRunning = %v, %v; want not running and no error", running, err)
+	}
 }
 
 func containsEnvEntry(env []string, want string) bool {

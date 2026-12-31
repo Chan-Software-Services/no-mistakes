@@ -580,7 +580,11 @@ func newDaemonRestartCmd() *cobra.Command {
 func guardDestructiveDaemonLifecycle(p *paths.Paths, stderr io.Writer, action string, force bool) error {
 	runs, err := lifecycle.ActiveRuns(p)
 	if err != nil {
-		return fmt.Errorf("check active pipeline runs: %w", err)
+		if !force {
+			return fmt.Errorf("refusing %s because it cannot tell whether pipeline runs are active: %w; pass --force to stop/restart the daemon anyway", action, err)
+		}
+		fmt.Fprintf(stderr, "FORCE: %s cannot tell whether pipeline runs are active: %v\n", action, err)
+		return nil
 	}
 	if len(runs) == 0 {
 		return nil

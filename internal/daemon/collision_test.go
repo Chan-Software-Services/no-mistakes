@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -11,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kunchenguid/no-mistakes/internal/ipc"
 	"github.com/kunchenguid/no-mistakes/internal/paths"
 )
 
@@ -181,6 +183,27 @@ func TestReconcileCollidingDaemons_SelfPidExcluded(t *testing.T) {
 	// Self is healthy but must not trip the "already running" refusal.
 	if err := reconcileCollidingDaemons(p); err != nil {
 		t.Fatalf("self pid must be excluded, got %v", err)
+	}
+}
+
+// A stray that takes the connection and does not answer may still be working, so
+// it is neither reaped nor raced.
+func TestReconcileCollidingDaemons_RefusesWhenStrayDoesNotAnswer(t *testing.T) {
+	root := t.TempDir()
+	p := paths.WithRoot(root)
+	procs := []daemonProcessInfo{{PID: 99999, Root: root}}
+	killed, restore := stubCollisionVars(t, procs, nil, nil, nil)
+	defer restore()
+	daemonHealthCheck = func(*paths.Paths) (bool, error) {
+		return false, fmt.Errorf("health: %w", &ipc.CallTimeoutError{Method: ipc.MethodHealth})
+	}
+
+	err := reconcileCollidingDaemons(p)
+	if !ipc.IsUnanswered(err) || !strings.Contains(err.Error(), "99999") {
+		t.Fatalf("reconcileCollidingDaemons error = %v, want the unanswered daemon named by pid", err)
+	}
+	if len(*killed) != 0 {
+		t.Fatalf("killed %v, want nothing killed", *killed)
 	}
 }
 

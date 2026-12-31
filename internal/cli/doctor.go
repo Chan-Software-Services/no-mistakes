@@ -10,7 +10,6 @@ import (
 	"strings"
 
 	"github.com/kunchenguid/no-mistakes/internal/config"
-	"github.com/kunchenguid/no-mistakes/internal/daemon"
 	"github.com/kunchenguid/no-mistakes/internal/db"
 	"github.com/kunchenguid/no-mistakes/internal/forgecontext"
 	"github.com/kunchenguid/no-mistakes/internal/paths"
@@ -102,11 +101,10 @@ func newDoctorCmd() *cobra.Command {
 				}
 
 				if p != nil {
-					alive, _ := daemon.IsRunning(p)
-					if alive {
-						ok("daemon        ", "running")
+					if state := daemonState(p); state == daemonRunning {
+						ok("daemon        ", state)
 					} else {
-						warn("daemon        ", "stopped")
+						warn("daemon        ", state)
 					}
 				}
 

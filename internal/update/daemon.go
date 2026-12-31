@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/kunchenguid/no-mistakes/internal/daemon"
+	"github.com/kunchenguid/no-mistakes/internal/ipc"
 	"github.com/kunchenguid/no-mistakes/internal/paths"
 )
 
@@ -30,8 +31,10 @@ func (u *updater) ensureDaemonUsesCurrentExecutable() error {
 	if u == nil || u.paths == nil || u.executablePath == "" {
 		return nil
 	}
+	// A daemon that does not answer may still be there, so replacing it needs
+	// the same leave as replacing one that answers.
 	alive, err := daemonIsRunning(u.paths)
-	if err != nil || !alive {
+	if !ipc.IsUnanswered(err) && (err != nil || !alive) {
 		return nil
 	}
 	runningPath, err := daemonExecutablePath(u.paths)
