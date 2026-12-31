@@ -149,7 +149,8 @@ func RunHead(ctx context.Context, gateDir, wtPath string) (head, repoDir string,
 // the linked worktree at wtPath, read from the worktree's own .git file, and
 // fails unless it is an entry of repoDir's worktrees directory.
 func worktreeAdminDir(ctx context.Context, repoDir, wtPath string) (string, error) {
-	// No error here quotes what the file holds.
+	// An error here names the gitdir the file holds only once that is known to
+	// be one of the repository's admin directories.
 	gitFile := filepath.Join(wtPath, ".git")
 	data, err := nofollow.ReadFile(gitFile)
 	if err != nil {

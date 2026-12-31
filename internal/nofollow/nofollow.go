@@ -62,7 +62,8 @@ func Subdir(dir *os.Root, name string) (*os.Root, error) {
 	return OpenSubdir(dir, name)
 }
 
-// OpenSubdir is Open for the directory name directly inside dir.
+// OpenSubdir is Open for the directory name below dir. A folder on the way to
+// it may be a link only where dir follows it: a relative one that stays inside.
 func OpenSubdir(dir *os.Root, name string) (*os.Root, error) {
 	info, err := dir.Lstat(name)
 	if err != nil {
@@ -148,7 +149,7 @@ func openRegular(dir *os.Root, name string, flag int, mode os.FileMode) (*os.Fil
 	if !info.Mode().IsRegular() {
 		return nil, nil, fmt.Errorf("%s is not a regular file", filepath.Join(dir.Name(), name))
 	}
-	f, err := dir.OpenFile(name, flag, mode)
+	f, err := dir.OpenFile(name, flag|NonBlock, mode)
 	if err != nil {
 		return nil, nil, err
 	}

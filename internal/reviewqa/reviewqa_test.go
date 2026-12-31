@@ -751,7 +751,8 @@ func TestLoadTakesNothingThroughALink(t *testing.T) {
 			outside := t.TempDir()
 			question := `{"id":"q1","kind":"question","question":"OUTSIDE_CONTENT?","options":["keep","drop"]}`
 			write(t, outside, QuestionsFile, question)
-			write(t, outside, AnswersFile, `{"id":"q1","answer":"OUTSIDE_CONTENT","answered_by":"captain"}`)
+			answer := `{"id":"q1","answer":"OUTSIDE_CONTENT","answered_by":"captain"}`
+			write(t, outside, AnswersFile, answer)
 			evidenceDir := filepath.Join(t.TempDir(), "evidence")
 			dir := Dir(evidenceDir)
 			write(t, dir, QuestionsFile, `{"id":"q1","kind":"question","question":"keep /v1?","options":["keep","drop"]}`)
@@ -761,9 +762,9 @@ func TestLoadTakesNothingThroughALink(t *testing.T) {
 				at, to = dir, outside
 			case "evidence directory":
 				at, to = evidenceDir, t.TempDir()
-				if err := os.Symlink(outside, Dir(to)); err != nil {
-					t.Fatal(err)
-				}
+				// A conversation that would load, at the end of the link.
+				write(t, Dir(to), QuestionsFile, question)
+				write(t, Dir(to), AnswersFile, answer)
 			}
 			if err := os.RemoveAll(at); err != nil {
 				t.Fatal(err)

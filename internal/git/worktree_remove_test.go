@@ -748,27 +748,16 @@ func TestWorktreeRemoveReadsNothingThroughALink(t *testing.T) {
 	for _, linked := range []string{".git", "gitdir", "gitdir.pending"} {
 		t.Run(linked, func(t *testing.T) {
 			f := newWorktreeRemoveFixture(t, "files")
-			content := filepath.Join(t.TempDir(), "OUTSIDE_CONTENT", ".git")
+			// The linked file holds what is accepted where it is read.
+			content := filepath.Join(f.wt, ".git")
 			if linked == ".git" {
-				content = "gitdir: " + content
+				content = "gitdir: " + f.admin
 			}
 			kept := filepath.Join(t.TempDir(), "kept")
 			if err := os.WriteFile(kept, []byte(content+"\n"), 0o644); err != nil {
 				t.Fatal(err)
 			}
-			at := filepath.Join(f.admin, linked)
-			switch linked {
-			case ".git":
-				at = filepath.Join(f.wt, linked)
-			case "gitdir.pending":
-				// What an add that died leaves.
-				if err := os.Remove(filepath.Join(f.admin, "gitdir")); err != nil {
-					t.Fatal(err)
-				}
-				if err := os.WriteFile(filepath.Join(f.admin, "locked"), []byte(creatingWorktreeLockReason), 0o644); err != nil {
-					t.Fatal(err)
-				}
-			}
+			at := worktreeAdminFile(t, f, linked)
 			if err := os.RemoveAll(at); err != nil {
 				t.Fatal(err)
 			}
@@ -780,8 +769,8 @@ func TestWorktreeRemoveReadsNothingThroughALink(t *testing.T) {
 			if !errors.Is(err, ErrNotLinkedWorktree) {
 				t.Fatalf("remove: %v, want a refusal", err)
 			}
-			if !strings.Contains(err.Error(), linked) || strings.Contains(err.Error(), "OUTSIDE_CONTENT") {
-				t.Fatalf("error = %v, want the path and no content", err)
+			if !strings.Contains(err.Error(), linked) {
+				t.Fatalf("error = %v, want the path", err)
 			}
 			if _, err := os.Stat(f.wt); err != nil {
 				t.Fatalf("the worktree was removed: %v", err)
@@ -790,8 +779,48 @@ func TestWorktreeRemoveReadsNothingThroughALink(t *testing.T) {
 	}
 }
 
-// A lock that is a link says nothing about its admin entry, whatever the file
-// it leads to holds.
+// worktreeAdminFile is where the fixture keeps the file name that
+// WorktreeRemove reads, in the state in which it reads it.
+func worktreeAdminFile(t *testing.T, f *worktreeRemoveFixture, name string) string {
+	t.Helper()
+	switch name {
+	case ".git":
+		return filepath.Join(f.wt, name)
+	case "gitdir.pending":
+		// What an add that died leaves.
+		if err := os.Remove(filepath.Join(f.admin, "gitdir")); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(f.admin, "locked"), []byte(creatingWorktreeLockReason), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return filepath.Join(f.admin, name)
+}
+
+func TestWorktreeRemoveQuotesNothingItRead(t *testing.T) {
+	for _, name := range []string{".git", "gitdir", "gitdir.pending"} {
+		t.Run(name, func(t *testing.T) {
+			f := newWorktreeRemoveFixture(t, "files")
+			content := filepath.Join(t.TempDir(), "FILE_CONTENT", ".git")
+			if name == ".git" {
+				content = "gitdir: " + content
+			}
+			if err := os.WriteFile(worktreeAdminFile(t, f, name), []byte(content+"\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+
+			err := WorktreeRemove(f.ctx, f.bare, f.wt)
+			if !errors.Is(err, ErrNotLinkedWorktree) {
+				t.Fatalf("remove: %v, want a refusal", err)
+			}
+			if !strings.Contains(err.Error(), name) || strings.Contains(err.Error(), "FILE_CONTENT") {
+				t.Fatalf("error = %v, want the path and no content", err)
+			}
+		})
+	}
+}
+
 func TestWorktreeRemoveTakesNoLockReasonThroughALink(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("needs Unix symlinks")

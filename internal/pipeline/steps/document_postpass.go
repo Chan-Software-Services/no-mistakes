@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path"
 	"path/filepath"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"github.com/kunchenguid/no-mistakes/internal/git"
+	"github.com/kunchenguid/no-mistakes/internal/nofollow"
 	"github.com/kunchenguid/no-mistakes/internal/pipeline"
 )
 
@@ -103,7 +105,7 @@ func changedMarkdownFiles(sctx *pipeline.StepContext, worktree *os.Root, startHe
 		if info.Mode()&os.ModeSymlink != 0 {
 			continue
 		}
-		after, err := worktree.ReadFile(file)
+		after, err := readRegular(worktree, file)
 		if err != nil {
 			return nil, fmt.Errorf("read %s: %w", name, err)
 		}
@@ -120,6 +122,17 @@ func changedMarkdownFiles(sctx *pipeline.StepContext, worktree *os.Root, startHe
 		edits = append(edits, edit)
 	}
 	return edits, nil
+}
+
+// readRegular returns what the file name in dir holds. It refuses anything at
+// the name but a regular file.
+func readRegular(dir *os.Root, name string) ([]byte, error) {
+	f, _, err := nofollow.OpenFile(dir, name)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return io.ReadAll(f)
 }
 
 func isMarkdownPath(name string) bool {

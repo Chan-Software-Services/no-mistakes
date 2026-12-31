@@ -87,6 +87,27 @@ func TestSavePreparationIndex_RefusesALinkAtTheIndex(t *testing.T) {
 	}
 }
 
+func TestSavePreparationIndex_RefusesALinkedFolderBelowTheAdminFolder(t *testing.T) {
+	adm, outside := t.TempDir(), t.TempDir()
+	if err := os.Mkdir(filepath.Join(outside, "lib"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(outside, "lib", "index"), []byte(outsideText), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(adm, "modules")); err != nil {
+		t.Skipf("needs symlinks: %v", err)
+	}
+	snapshot := filepath.Join(t.TempDir(), "index")
+
+	if _, err := savePreparationIndex(filepath.Join(adm, "modules", "lib", "index"), snapshot, adm); err == nil {
+		t.Error("no error for a linked folder below the admin folder")
+	}
+	if data, err := os.ReadFile(snapshot); err == nil {
+		t.Errorf("the snapshot holds %q", data)
+	}
+}
+
 func TestReadEmbeddedArtifactText_TakesNothingFromOutsideTheEvidenceFolder(t *testing.T) {
 	for name, tc := range map[string]struct{ link, target, artifact string }{
 		"the file":                {link: "log.txt", target: "log.txt", artifact: "log.txt"},
@@ -111,24 +132,41 @@ func TestReadEmbeddedArtifactText_TakesNothingFromOutsideTheEvidenceFolder(t *te
 
 func TestRebaseOrigHead_ReturnsOnlyAFullCommitID(t *testing.T) {
 	sha := strings.Repeat("0123456789abcdef", 3)[:40]
-	for name, tc := range map[string]struct{ content, want string }{
+	for name, tc := range map[string]struct{ content, want, link string }{
 		"a commit id":        {content: sha + "\n", want: sha},
 		"a SHA-256 id":       {content: strings.Repeat("a", 64) + "\n", want: strings.Repeat("a", 64)},
 		"other text":         {content: outsideText},
 		"a short id":         {content: sha[:12] + "\n"},
-		"a link outside":     {},
+		"a link outside":     {content: sha + "\n", link: "file"},
+		"a linked folder":    {content: sha + "\n", link: "folder"},
 		"an id and then not": {content: sha + " and more\n"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			worktree := t.TempDir()
-			if err := os.Mkdir(filepath.Join(worktree, "rebase-merge"), 0o755); err != nil {
+			folder := filepath.Join(worktree, "rebase-merge")
+			origHead := filepath.Join(folder, "orig-head")
+			// A link case writes outside the worktree and links to it, so
+			// that only the link stands between the id and its reader.
+			at := origHead
+			if tc.link != "" {
+				at = filepath.Join(t.TempDir(), "orig-head")
+			}
+			if tc.link != "folder" {
+				if err := os.Mkdir(folder, 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.WriteFile(at, []byte(tc.content), 0o644); err != nil {
 				t.Fatal(err)
 			}
-			origHead := filepath.Join(worktree, "rebase-merge", "orig-head")
-			if tc.content == "" {
-				linkOutside(t, origHead, "log.txt")
-			} else if err := os.WriteFile(origHead, []byte(tc.content), 0o644); err != nil {
-				t.Fatal(err)
+			if tc.link != "" {
+				link, target := origHead, at
+				if tc.link == "folder" {
+					link, target = folder, filepath.Dir(at)
+				}
+				if err := os.Symlink(target, link); err != nil {
+					t.Skipf("needs symlinks: %v", err)
+				}
 			}
 			got := rebaseOrigHead(&pipeline.StepContext{WorkDir: worktree}, func(args ...string) (string, error) {
 				return args[len(args)-1], nil

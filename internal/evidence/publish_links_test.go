@@ -32,7 +32,7 @@ func TestPublishOnce_TakesNothingThroughALinkPutAtAListedFile(t *testing.T) {
 
 	result, err := publishOnce(ctx, baseRequest(remote, gate, source), "no-mistakes-evidence", "evidence", files)
 	if err != nil {
-		return
+		t.Fatal(err)
 	}
 	got := runGit(t, remote, "show", result.CommitSHA+":"+path.Join(result.Dir, "log.txt"))
 	if got != "the run's log\n" && got != "the run's log" {

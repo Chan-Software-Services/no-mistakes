@@ -1,9 +1,12 @@
 package steps
 
 import (
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+
+	"github.com/kunchenguid/no-mistakes/internal/nofollow"
 )
 
 // copyTarget is where a copy writes: the filesystem, or an *os.Root, which
@@ -77,6 +80,10 @@ func copyPath(target copyTarget, source copySource, srcPath, dstPath string) err
 		}
 		return target.Chmod(dstPath, info.Mode().Perm())
 	}
+	// An open of a named pipe waits for its other end.
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("%s is not a regular file, a link or a folder", srcPath)
+	}
 	return copyFile(target, source, srcPath, dstPath, info.Mode().Perm())
 }
 
@@ -90,7 +97,7 @@ func copyFile(target copyTarget, source copySource, srcPath, dstPath string, per
 }
 
 func copyOpenFile(target copyTarget, src io.Reader, dstPath string, perm os.FileMode) error {
-	dst, err := target.OpenFile(dstPath, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, perm)
+	dst, err := target.OpenFile(dstPath, os.O_CREATE|os.O_TRUNC|os.O_WRONLY|nofollow.NonBlock, perm)
 	if err != nil {
 		return err
 	}

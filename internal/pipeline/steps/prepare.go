@@ -353,7 +353,11 @@ func (s *preparationSnapshot) captureRepository(ctx context.Context, runDir, wor
 		return fmt.Errorf("resolve %s index: %w", name, err)
 	}
 	indexSnapshot := filepath.Join(dir, "index")
-	indexDir, err := savePreparationIndex(indexPath, indexSnapshot)
+	adminDir, err := git.Run(ctx, runDir, "rev-parse", "--absolute-git-dir")
+	if err != nil {
+		return fmt.Errorf("resolve %s index: %w", name, err)
+	}
+	indexDir, err := savePreparationIndex(indexPath, indexSnapshot, filepath.Clean(adminDir), runDir)
 	if err != nil {
 		return fmt.Errorf("snapshot %s index: %w", name, err)
 	}
@@ -395,9 +399,11 @@ func (s *preparationSnapshot) captureRepository(ctx context.Context, runDir, wor
 }
 
 // savePreparationIndex copies the index at indexPath to snapshot, and returns
-// the directory the index was read from. It refuses a link at the index.
-func savePreparationIndex(indexPath, snapshot string) (os.FileInfo, error) {
-	dir, err := nofollow.Open(filepath.Dir(indexPath))
+// the directory the index was read from. runFolders are the run's own folders:
+// an index below one is not read through a folder that leads out of it. It
+// refuses a link at the index.
+func savePreparationIndex(indexPath, snapshot string, runFolders ...string) (os.FileInfo, error) {
+	dir, err := openPreparationIndexDir(filepath.Dir(indexPath), runFolders)
 	if err != nil {
 		return nil, err
 	}
@@ -415,6 +421,25 @@ func savePreparationIndex(indexPath, snapshot string) (os.FileInfo, error) {
 		return nil, err
 	}
 	return indexDir, nil
+}
+
+// openPreparationIndexDir opens the directory dir, which holds an index. Where
+// dir is in one of runFolders, it opens that folder and reaches dir by its name
+// there.
+func openPreparationIndexDir(dir string, runFolders []string) (*os.Root, error) {
+	for _, folder := range runFolders {
+		name, err := filepath.Rel(folder, dir)
+		if err != nil || !filepath.IsLocal(name) {
+			continue
+		}
+		root, err := nofollow.Open(folder)
+		if err != nil {
+			return nil, err
+		}
+		defer root.Close()
+		return nofollow.OpenSubdir(root, name)
+	}
+	return nofollow.Open(dir)
 }
 
 // savePreparationUntracked copies the untracked paths of the repository at

@@ -13,13 +13,6 @@ import (
 	"github.com/kunchenguid/no-mistakes/internal/testgit"
 )
 
-// TestRunClearsStaleMaintenanceLock checks, with real git, that a product git
-// call which can start auto-maintenance first removes an
-// objects/maintenance.lock more than 12 hours old, and leaves a younger one
-// alone. The repositories are configured so that a commit's auto-maintenance
-// runs to completion inside the call and packs the loose objects; a pack in
-// objects/pack is therefore the evidence that maintenance ran, and the
-// no-lock control case proves that evidence is not vacuous.
 // The common directory is not taken from a commondir file that is a link. A
 // repository reached through a link resolves as before.
 func TestResolveCommonDirReadsNoCommondirThroughALink(t *testing.T) {
@@ -50,6 +43,13 @@ func TestResolveCommonDirReadsNoCommondirThroughALink(t *testing.T) {
 	}
 }
 
+// TestRunClearsStaleMaintenanceLock checks, with real git, that a product git
+// call which can start auto-maintenance first removes an
+// objects/maintenance.lock more than 12 hours old, and leaves a younger one
+// alone. The repositories are configured so that a commit's auto-maintenance
+// runs to completion inside the call and packs the loose objects; a pack in
+// objects/pack is therefore the evidence that maintenance ran, and the
+// no-lock control case proves that evidence is not vacuous.
 func TestRunClearsStaleMaintenanceLock(t *testing.T) {
 	testgit.IgnoreUserGitConfig(t)
 	for _, kv := range [][2]string{

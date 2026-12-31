@@ -203,8 +203,7 @@ func readCommitID(path string) string {
 		return ""
 	}
 	defer file.Close()
-	// Room for the longest commit id and its newline, and one byte more so
-	// that a longer file is not cut into an id.
+	// The read stops two bytes past the longest commit id and its newline.
 	data, err := io.ReadAll(io.LimitReader(file, 2*sha256.Size+3))
 	if err != nil {
 		return ""

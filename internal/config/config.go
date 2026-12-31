@@ -2561,7 +2561,8 @@ func LoadRepo(dir string) (*RepoConfig, error) {
 }
 
 // LoadRepoInWorktree is LoadRepo for a run's worktree. It takes no content from
-// outside the worktree: a .no-mistakes.yaml that leads outside it is an error.
+// outside the worktree: a .no-mistakes.yaml that links to a file outside it is
+// an error. A link to a file that is not there is read as no file.
 func LoadRepoInWorktree(worktree string) (*RepoConfig, error) {
 	data, err := nofollow.ReadInside(worktree, ".no-mistakes.yaml")
 	if errors.Is(err, fs.ErrNotExist) {
