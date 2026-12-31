@@ -4,6 +4,7 @@ package gatecontext
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -18,6 +19,10 @@ import (
 )
 
 const ErrorCode = "nested_gate_context"
+
+// ErrAncestry marks a failure to walk the caller's process ancestry, which no
+// fallback may answer in the caller's favour.
+var ErrAncestry = errors.New("gate execution context: inspect authenticated peer ancestry")
 
 // RefusalMessage is the stable, privacy-safe error contract used at daemon
 // ingress and non-AXI command boundaries.
@@ -62,6 +67,10 @@ type Inspector struct {
 	DB        *db.DB
 	Paths     *paths.Paths
 	ParentPID func(int) (int, error)
+	// RegistryUnreadable takes every gate directly under this root's repos
+	// directory for a registered one, for a caller with no database to verify
+	// it against.
+	RegistryUnreadable bool
 }
 
 // Inspect classifies a caller without mutating repositories, runs, refs,
@@ -101,7 +110,7 @@ func (i Inspector) Inspect(ctx context.Context, req Request) (Result, error) {
 		}
 		chain, err := ancestry(req.PeerPID, parent)
 		if err != nil {
-			return result, fmt.Errorf("gate execution context: inspect authenticated peer ancestry: %w", err)
+			return result, fmt.Errorf("%w: %w", ErrAncestry, err)
 		}
 		if req.DaemonPID > 0 && req.PeerPID != req.DaemonPID && chain[req.DaemonPID] {
 			result.Nested = true
@@ -213,7 +222,7 @@ func (i Inspector) registeredManagedCommonDir(commonDir string) (string, bool, e
 	}
 	id := strings.TrimSuffix(base, ".git")
 	if i.DB == nil {
-		return "", false, nil
+		return id, i.RegistryUnreadable, nil
 	}
 	repo, err := i.DB.GetRepo(id)
 	if err != nil {
