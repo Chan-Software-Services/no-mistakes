@@ -1487,6 +1487,13 @@ func (m *RunManager) startRunWithIntentSourceLocked(ctx context.Context, repo *d
 		trackStartFailure("create_run")
 		return "", fmt.Errorf("create run: %w", err)
 	}
+	// Only a push into the gate hands over a head the operator submitted. A run
+	// left unmarked by a failed write only makes a later push check more.
+	if trigger == "push" {
+		if err := m.db.MarkRunGatePush(run.ID); err != nil {
+			slog.Warn("failed to mark run as started by a gate push", "run_id", run.ID, "error", err)
+		}
+	}
 	if inherited := strings.TrimSpace(inheritedPRURL); inherited != "" {
 		if err := m.db.UpdateRunPRURL(run.ID, inherited); err != nil {
 			m.db.UpdateRunError(run.ID, fmt.Sprintf("inherit PR URL: %s", err))

@@ -360,7 +360,7 @@ func TestRebaseStep_MergePublishesAsAFastForwardWithoutForce(t *testing.T) {
 
 	ctx := context.Background()
 	gitRun := func(args ...string) (string, error) { return git.Run(ctx, f.dir, args...) }
-	decision, err := resolveForcePushDecision(gitRun, f.upstream, "refs/heads/feature", head, f.headSHA, f.baseSHA)
+	decision, err := resolveForcePushDecision(gitRun, f.upstream, "refs/heads/feature", head, f.headSHA, f.baseSHA, "")
 	if err != nil {
 		t.Fatal(err)
 	}

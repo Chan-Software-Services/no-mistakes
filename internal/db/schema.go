@@ -47,6 +47,7 @@ CREATE TABLE IF NOT EXISTS runs (
     omit_intent          INTEGER NOT NULL DEFAULT 0,
     pi_profile           TEXT,
     verification_plan    TEXT,
+    gate_push            INTEGER,
     created_at           INTEGER NOT NULL,
     updated_at           INTEGER NOT NULL
 );
@@ -375,4 +376,9 @@ var migrationStatements = []string{
 	// NULL for a run whose setup failed before this was recorded and for rows
 	// written before the column existed.
 	`ALTER TABLE runs ADD COLUMN evidence_dir TEXT`,
+	// Set only on a run that a push into the gate started, so its
+	// submitted_head_sha is a head the operator pushed. Nullable and never
+	// backfilled: a run without it vouches for no commit when Push checks what
+	// the remote branch holds.
+	`ALTER TABLE runs ADD COLUMN gate_push INTEGER`,
 }

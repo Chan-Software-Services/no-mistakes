@@ -2,6 +2,7 @@ package db
 
 import (
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/kunchenguid/no-mistakes/internal/buildinfo"
@@ -1401,5 +1402,54 @@ func TestGetRunGatesForUnknownRun(t *testing.T) {
 	}
 	if pinned != "" {
 		t.Errorf("gates for unknown run = %q, want empty", pinned)
+	}
+}
+
+// Only a marked run of the same repository and branch, recorded before the
+// asking run, names a head; either spelling of the branch matches.
+func TestEarlierGatePushHeads(t *testing.T) {
+	d := openTestDB(t)
+	repo, err := d.InsertRepo("/work/repo", "https://example.com/repo.git", "main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := d.InsertRepo("/work/other", "https://example.com/other.git", "main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	insert := func(repoID, branch, head string, gatePush bool) *Run {
+		t.Helper()
+		run, err := d.InsertRun(repoID, branch, head, "base")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if gatePush {
+			if err := d.MarkRunGatePush(run.ID); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return run
+	}
+	short := insert(repo.ID, "feature", "short-form", true)
+	insert(repo.ID, "refs/heads/feature", "full-form", true)
+	insert(repo.ID, "feature", "unmarked", false)
+	insert(repo.ID, "topic", "other-branch", true)
+	insert(other.ID, "feature", "other-repo", true)
+	current := insert(repo.ID, "feature", "current", true)
+	insert(repo.ID, "feature", "later", true)
+	// What the pipeline later makes of the run's head is not what was submitted.
+	if err := d.UpdateRunHeadSHA(short.ID, "pipeline-head"); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, branch := range []string{"feature", "refs/heads/feature"} {
+		got, err := d.EarlierGatePushHeads(repo.ID, branch, current.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		slices.Sort(got)
+		if want := []string{"full-form", "short-form"}; !slices.Equal(got, want) {
+			t.Fatalf("heads for %s = %v, want %v", branch, got, want)
+		}
 	}
 }

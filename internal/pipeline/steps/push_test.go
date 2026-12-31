@@ -736,7 +736,7 @@ func TestPushStep_PublishesOperatorForcePushOverPriorRunPushedGeneration(t *test
 	}
 }
 
-func TestLastKnownBranchTip_PrefersCurrentDurablePublication(t *testing.T) {
+func TestLastPublishedHead_PrefersCurrentDurablePublication(t *testing.T) {
 	t.Parallel()
 	dir, baseSHA, headSHA := setupGitRepo(t)
 	sctx := newTestContextWithDBRecords(t, &mockAgent{name: "test"}, dir, baseSHA, headSHA, config.Commands{})
@@ -753,12 +753,12 @@ func TestLastKnownBranchTip_PrefersCurrentDurablePublication(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if got := lastKnownBranchTip(sctx.Ctx, sctx, "feature", false); got != durable {
-		t.Fatalf("lastKnownBranchTip = %q, want current durable publication %q instead of stale in-memory %q", got, durable, stale)
+	if got := lastPublishedHead(sctx, "feature"); got != durable {
+		t.Fatalf("lastPublishedHead = %q, want current durable publication %q instead of stale in-memory %q", got, durable, stale)
 	}
 }
 
-func TestLastKnownBranchTip_BranchRefNormalization(t *testing.T) {
+func TestLastPublishedHead_BranchRefNormalization(t *testing.T) {
 	t.Parallel()
 	dir, baseSHA, headSHA := setupGitRepo(t)
 	sctx := newTestContextWithDBRecords(t, &mockAgent{name: "test"}, dir, baseSHA, headSHA, config.Commands{})
@@ -778,11 +778,11 @@ func TestLastKnownBranchTip_BranchRefNormalization(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if got := lastKnownBranchTip(sctx.Ctx, sctx, "feature", false); got != sha1 {
-		t.Fatalf("lastKnownBranchTip with query 'feature' = %q, want %q", got, sha1)
+	if got := lastPublishedHead(sctx, "feature"); got != sha1 {
+		t.Fatalf("lastPublishedHead with query 'feature' = %q, want %q", got, sha1)
 	}
-	if got := lastKnownBranchTip(sctx.Ctx, sctx, "refs/heads/feature", false); got != sha1 {
-		t.Fatalf("lastKnownBranchTip with query 'refs/heads/feature' = %q, want %q", got, sha1)
+	if got := lastPublishedHead(sctx, "refs/heads/feature"); got != sha1 {
+		t.Fatalf("lastPublishedHead with query 'refs/heads/feature' = %q, want %q", got, sha1)
 	}
 
 	sha2 := "2222222222222222222222222222222222222222"
@@ -799,11 +799,11 @@ func TestLastKnownBranchTip_BranchRefNormalization(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if got := lastKnownBranchTip(sctx.Ctx, sctx, "unprefixed-branch", false); got != sha2 {
-		t.Fatalf("lastKnownBranchTip with query 'unprefixed-branch' = %q, want %q", got, sha2)
+	if got := lastPublishedHead(sctx, "unprefixed-branch"); got != sha2 {
+		t.Fatalf("lastPublishedHead with query 'unprefixed-branch' = %q, want %q", got, sha2)
 	}
-	if got := lastKnownBranchTip(sctx.Ctx, sctx, "refs/heads/unprefixed-branch", false); got != sha2 {
-		t.Fatalf("lastKnownBranchTip with query 'refs/heads/unprefixed-branch' = %q, want %q", got, sha2)
+	if got := lastPublishedHead(sctx, "refs/heads/unprefixed-branch"); got != sha2 {
+		t.Fatalf("lastPublishedHead with query 'refs/heads/unprefixed-branch' = %q, want %q", got, sha2)
 	}
 }
 
