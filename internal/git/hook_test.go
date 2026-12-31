@@ -965,3 +965,36 @@ func TestInstallPostReceiveHookCreatesDir(t *testing.T) {
 		t.Fatalf("hook file not found: %v", err)
 	}
 }
+
+func TestManagedGateHooksRefuseALinkedHooksDirectory(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("making a symbolic link needs a privilege on Windows")
+	}
+	installers := map[string]func(string) error{
+		"RefreshManagedGateHooks":       RefreshManagedGateHooks,
+		"InstallPostReceiveHook":        InstallPostReceiveHook,
+		"RefreshManagedPostReceiveHook": func(dir string) error { _, err := RefreshManagedPostReceiveHook(dir); return err },
+	}
+	for name, install := range installers {
+		t.Run(name, func(t *testing.T) {
+			bare, target := t.TempDir(), t.TempDir()
+			kept := filepath.Join(target, "pre-receive")
+			if err := os.WriteFile(kept, []byte("kept"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(target, filepath.Join(bare, "hooks")); err != nil {
+				t.Fatal(err)
+			}
+			if err := install(bare); err == nil {
+				t.Fatal("a linked hooks directory was accepted")
+			}
+			entries, err := os.ReadDir(target)
+			if err != nil || len(entries) != 1 {
+				t.Fatalf("the link's target holds %v (%v)", entries, err)
+			}
+			if got, err := os.ReadFile(kept); err != nil || string(got) != "kept" {
+				t.Fatalf("the link's target file holds %q (%v)", got, err)
+			}
+		})
+	}
+}

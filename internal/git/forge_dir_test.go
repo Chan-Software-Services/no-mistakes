@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -149,4 +150,52 @@ func TestForgeDir(t *testing.T) {
 			t.Errorf("a repository was left in the gate: %v", err)
 		}
 	})
+}
+
+// A link where the forge repository is kept is refused, and nothing behind it
+// is written or removed.
+func TestForgeDirRefusesALink(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("needs Unix symlinks")
+	}
+	for _, linked := range []string{"no-mistakes-forge", "no-mistakes-forge/.git"} {
+		t.Run(linked, func(t *testing.T) {
+			gate := gateWithOrigin(t, "https://github.com/owner/repo.git")
+			forge := forgeDir(t, gate)
+			at := filepath.Join(gate, filepath.FromSlash(linked))
+			elsewhere := filepath.Join(t.TempDir(), "elsewhere")
+			if err := os.Rename(at, elsewhere); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(elsewhere, at); err != nil {
+				t.Fatal(err)
+			}
+			config := filepath.Join(forge, ".git", "config")
+			left := filepath.Join(forge, ".git", "config-left")
+			if err := os.WriteFile(left, nil, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			before, err := os.ReadFile(config)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// A changed origin is what makes ForgeDir write the config.
+			if err := EnsureRemote(context.Background(), gate, "origin", "https://github.com/owner/moved.git"); err != nil {
+				t.Fatal(err)
+			}
+
+			if _, err := ForgeDir(context.Background(), gate); err == nil || !strings.Contains(err.Error(), "is not a directory of its own") {
+				t.Errorf("ForgeDir error = %v, want a refusal of the link", err)
+			}
+			if err := SweepForgeDir(gate); err == nil {
+				t.Error("SweepForgeDir said nothing of the link")
+			}
+			if after, err := os.ReadFile(config); err != nil || string(after) != string(before) {
+				t.Errorf("the config behind the link changed: %q %v", after, err)
+			}
+			if _, err := os.Lstat(left); err != nil {
+				t.Errorf("a file behind the link was removed: %v", err)
+			}
+		})
+	}
 }

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/kunchenguid/no-mistakes/internal/git"
+	"github.com/kunchenguid/no-mistakes/internal/nofollow"
 	"github.com/kunchenguid/no-mistakes/internal/pipeline"
 	"github.com/kunchenguid/no-mistakes/internal/types"
 	"github.com/kunchenguid/no-mistakes/internal/worktrees"
@@ -89,7 +90,7 @@ func ensurePrepared(sctx *pipeline.StepContext, logStep types.StepName) error {
 		if err := errors.Join(commandErr, cleanupErr, restoreErr); err != nil {
 			return err
 		}
-		if err := os.WriteFile(marker, []byte(prepareCmd+"\n"), 0o600); err != nil {
+		if err := nofollow.ReplaceFile(marker, []byte(prepareCmd+"\n"), 0o600); err != nil {
 			return fmt.Errorf("write preparation marker: %w", err)
 		}
 		return nil
@@ -222,6 +223,12 @@ func preparationSnapshotParent(ctx context.Context, workDir, gateDir string) (st
 	if err := os.MkdirAll(parent, 0o700); err != nil {
 		return "", fmt.Errorf("create preparation snapshot directory: %w", err)
 	}
+	// The snapshots are not kept behind a link.
+	own, err := nofollow.Open(parent)
+	if err != nil {
+		return "", fmt.Errorf("create preparation snapshot directory: %w", err)
+	}
+	_ = own.Close()
 	return parent, nil
 }
 

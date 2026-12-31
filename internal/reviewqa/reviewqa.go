@@ -32,6 +32,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/kunchenguid/no-mistakes/internal/nofollow"
 )
 
 // Kinds a questions.ndjson line can carry.
@@ -483,15 +485,18 @@ func appendLine(dir, name string, payload any) error {
 	if len(encoded)+1 > maxLineBytes {
 		return fmt.Errorf("review conversation line is %d bytes, over the %d byte limit", len(encoded), maxLineBytes)
 	}
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	// Nothing here is reached through a link.
+	evidenceDir, err := nofollow.OpenDir(filepath.Dir(dir))
+	if err != nil {
 		return fmt.Errorf("create review conversation dir: %w", err)
 	}
-	f, err := os.OpenFile(filepath.Join(dir, name), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	defer evidenceDir.Close()
+	conversation, err := nofollow.Subdir(evidenceDir, filepath.Base(dir))
 	if err != nil {
-		return fmt.Errorf("open %s: %w", name, err)
+		return fmt.Errorf("create review conversation dir: %w", err)
 	}
-	defer f.Close()
-	if _, err := f.Write(append(encoded, '\n')); err != nil {
+	defer conversation.Close()
+	if err := nofollow.Append(conversation, name, append(encoded, '\n'), 0o644); err != nil {
 		return fmt.Errorf("append %s: %w", name, err)
 	}
 	return nil

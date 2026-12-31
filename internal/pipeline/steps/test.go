@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
 	"regexp"
 	"slices"
 	"strings"
@@ -172,14 +171,11 @@ Previous test findings to address:
 	if evidenceDir == "" {
 		return nil, fmt.Errorf("test evidence dir is not configured for this run")
 	}
-	if err := os.MkdirAll(evidenceDir, 0o755); err != nil {
-		return nil, fmt.Errorf("create test evidence dir: %w", err)
+	if err := makeTestEvidenceDirs(evidenceDir); err != nil {
+		return nil, err
 	}
 	scratchDir := testScratchDir(sctx)
 	runToken := testRunToken(sctx)
-	if err := os.MkdirAll(scratchDir, 0o755); err != nil {
-		return nil, fmt.Errorf("create test scratch dir: %w", err)
-	}
 	if testCmd == "" {
 		sctx.Log("no test command configured, asking agent to run tests...")
 	} else if baselineExitCode != 0 {

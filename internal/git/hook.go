@@ -9,6 +9,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+
+	"github.com/kunchenguid/no-mistakes/internal/nofollow"
 )
 
 var runGit = RunBare
@@ -67,11 +69,21 @@ func isManagedPreReceiveHook(content []byte) bool {
 	return strings.Contains(text, "# no-mistakes pre-receive hook") && strings.Contains(text, "daemon admit-push")
 }
 
+// makeHooksDir creates the gate's hooks directory if it is missing.
+// It refuses a link there.
+func makeHooksDir(hooksDir string) error {
+	dir, err := nofollow.OpenDir(hooksDir)
+	if err != nil {
+		return err
+	}
+	return dir.Close()
+}
+
 // RefreshManagedPreReceiveHook installs or refreshes admission while preserving
 // an existing user hook behind the managed wrapper.
 func RefreshManagedPreReceiveHook(bareDir string) (bool, error) {
 	hooksDir := filepath.Join(bareDir, "hooks")
-	if err := os.MkdirAll(hooksDir, 0o755); err != nil {
+	if err := makeHooksDir(hooksDir); err != nil {
 		return false, err
 	}
 	hookPath := filepath.Join(hooksDir, "pre-receive")
@@ -91,7 +103,7 @@ func RefreshManagedPreReceiveHook(bareDir string) (bool, error) {
 			if err := os.Rename(hookPath, companion); err != nil {
 				return false, fmt.Errorf("preserve pre-receive hook: %w", err)
 			}
-			if err := writeGateFileAtomic(hookPath, desired, 0o755, ".pre-receive-*"); err != nil {
+			if err := nofollow.ReplaceFile(hookPath, desired, 0o755); err != nil {
 				_ = os.Rename(companion, hookPath)
 				return false, err
 			}
@@ -100,7 +112,7 @@ func RefreshManagedPreReceiveHook(bareDir string) (bool, error) {
 	} else if !os.IsNotExist(err) {
 		return false, err
 	}
-	if err := writeGateFileAtomic(hookPath, desired, 0o755, ".pre-receive-*"); err != nil {
+	if err := nofollow.ReplaceFile(hookPath, desired, 0o755); err != nil {
 		return false, err
 	}
 	return true, nil
@@ -221,18 +233,18 @@ func isManagedPostReceiveHook(content []byte) bool {
 // the hooks directory of a bare repo at bareDir.
 func InstallPostReceiveHook(bareDir string) error {
 	hooksDir := filepath.Join(bareDir, "hooks")
-	if err := os.MkdirAll(hooksDir, 0o755); err != nil {
+	if err := makeHooksDir(hooksDir); err != nil {
 		return err
 	}
 	hookPath := filepath.Join(hooksDir, "post-receive")
-	return writeHookFileAtomic(hookPath, []byte(PostReceiveHookScript()))
+	return nofollow.ReplaceFile(hookPath, []byte(PostReceiveHookScript()), 0o755)
 }
 
 // RefreshManagedPostReceiveHook updates an existing no-mistakes-owned hook.
 // Custom hooks are left untouched; missing hooks are installed for gate repos.
 func RefreshManagedPostReceiveHook(bareDir string) (bool, error) {
 	hooksDir := filepath.Join(bareDir, "hooks")
-	if err := os.MkdirAll(hooksDir, 0o755); err != nil {
+	if err := makeHooksDir(hooksDir); err != nil {
 		return false, err
 	}
 	hookPath := filepath.Join(hooksDir, "post-receive")
@@ -248,36 +260,10 @@ func RefreshManagedPostReceiveHook(bareDir string) (bool, error) {
 	} else if !os.IsNotExist(err) {
 		return false, err
 	}
-	if err := writeHookFileAtomic(hookPath, desired); err != nil {
+	if err := nofollow.ReplaceFile(hookPath, desired, 0o755); err != nil {
 		return false, err
 	}
 	return true, nil
-}
-
-func writeHookFileAtomic(path string, content []byte) error {
-	return writeGateFileAtomic(path, content, 0o755, ".post-receive-*")
-}
-
-func writeGateFileAtomic(path string, content []byte, mode os.FileMode, pattern string) error {
-	dir := filepath.Dir(path)
-	tmp, err := os.CreateTemp(dir, pattern)
-	if err != nil {
-		return err
-	}
-	tmpPath := tmp.Name()
-	defer os.Remove(tmpPath)
-	if _, err := tmp.Write(content); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Chmod(mode); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	return os.Rename(tmpPath, path)
 }
 
 // GateConfigCurrent is a subprocess-free restart check for a gate that has
@@ -299,11 +285,10 @@ func GateConfigCurrent(bareDir string) bool {
 // MarkGateConfigCurrent atomically records a fully completed gate migration.
 // Callers must validate the gate and finish every mutation before marking it.
 func MarkGateConfigCurrent(bareDir string) error {
-	return writeGateFileAtomic(
+	return nofollow.ReplaceFile(
 		filepath.Join(bareDir, gateConfigStampFile),
 		[]byte(gateConfigStampContent()),
 		0o644,
-		".no-mistakes-gate-config-*",
 	)
 }
 

@@ -6,9 +6,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/kunchenguid/no-mistakes/internal/testgit"
 )
@@ -341,6 +343,34 @@ func TestWorktreeAddUndoesAFailedCreation(t *testing.T) {
 			}
 			f.assertNothingLeftBehind(t, wt)
 		})
+		// Nothing is staged or discarded through a link there.
+		for _, name := range []string{newWorktreeStaging, removedWorktreeTrash} {
+			t.Run("failed creation with a link at "+name, func(t *testing.T) {
+				if runtime.GOOS == "windows" {
+					t.Skip("needs Unix symlinks")
+				}
+				f := failingGate(t)
+				kept := t.TempDir()
+				old := time.Now().Add(-time.Hour).Truncate(time.Second)
+				if err := os.Chtimes(kept, old, old); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(kept, filepath.Join(f.repo, name)); err != nil {
+					t.Fatal(err)
+				}
+				wt := filepath.Join(t.TempDir(), "run-1")
+				if err := WorktreeAdd(f.ctx, f.repo, wt, f.sha); err == nil {
+					t.Fatal("WorktreeAdd succeeded")
+				}
+				info, err := os.Stat(kept)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !info.ModTime().Equal(old) {
+					t.Errorf("the link's target was written in")
+				}
+			})
+		}
 	})
 }
 

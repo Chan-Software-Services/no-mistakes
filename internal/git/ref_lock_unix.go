@@ -13,9 +13,9 @@ import (
 
 // tryGateRefLock takes the gate's ref lock if it is free, shared or exclusive.
 // A directory that does not exist has nothing to lock. The system releases the
-// lock of a holder that ends.
+// lock of a holder that ends. A link at the lock's name is refused.
 func tryGateRefLock(bareDir string, exclusive bool) (unlock func(), ok bool, err error) {
-	file, err := os.OpenFile(filepath.Join(bareDir, gateRefLockName), os.O_CREATE|os.O_RDWR, 0o644)
+	file, err := os.OpenFile(filepath.Join(bareDir, gateRefLockName), os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW, 0o644)
 	if errors.Is(err, fs.ErrNotExist) {
 		return func() {}, true, nil
 	}

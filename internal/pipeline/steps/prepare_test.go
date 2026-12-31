@@ -537,6 +537,31 @@ func TestPreparationRestore_PutsTheIndexBackOnlyWhereItWasReadFrom(t *testing.T)
 	})
 }
 
+func TestEnsurePrepared_WritesItsMarkerInPlaceOfALink(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("needs Unix symlinks")
+	}
+	dir, baseSHA, headSHA := setupGitRepo(t)
+	sctx := newPreparationTestContext(t, nil, dir, baseSHA, headSHA, config.Commands{Prepare: "true"})
+	marker, err := preparationMarkerPath(sctx.Ctx, sctx.WorkDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(t.TempDir(), "absent")
+	if err := os.Symlink(target, marker); err != nil {
+		t.Fatal(err)
+	}
+	if err := ensurePrepared(sctx, types.StepTest); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(target); !os.IsNotExist(err) {
+		t.Fatalf("the link's target was written: %v", err)
+	}
+	if info, err := os.Lstat(marker); err != nil || !info.Mode().IsRegular() {
+		t.Fatalf("the marker is not a file of its own: %v %v", info, err)
+	}
+}
+
 func TestEnsurePrepared_LogsDurationAfterFailure(t *testing.T) {
 	dir, baseSHA, headSHA := setupGitRepo(t)
 	sctx := newPreparationTestContext(t, nil, dir, baseSHA, headSHA, config.Commands{Prepare: failingPreparationCommand()})
@@ -921,4 +946,28 @@ func setupNestedSubmodules(t *testing.T) (string, string, string) {
 	headSHA := gitCmd(t, dir, "rev-parse", "HEAD")
 	gitCmd(t, dir, "-c", "protocol.file.allow=always", "submodule", "update", "--init", "--recursive")
 	return dir, baseSHA, headSHA
+}
+
+// No snapshot is taken through a link where the snapshots are kept.
+func TestPreparationSnapshot_RefusesALinkedParent(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("needs Unix symlinks")
+	}
+	dir, baseSHA, headSHA := setupGitRepo(t)
+	sctx := newPreparationTestContext(t, nil, dir, baseSHA, headSHA, config.Commands{})
+	kept := t.TempDir()
+	if err := os.Symlink(kept, filepath.Join(sctx.GateDir, "no-mistakes-preparation")); err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := snapshotPreparationState(sctx.Ctx, dir, sctx.GateDir)
+	if err == nil {
+		snapshot.remove()
+		t.Fatal("a snapshot was taken through a link")
+	}
+	if !strings.Contains(err.Error(), "is not a directory of its own") {
+		t.Errorf("error = %v, want a refusal of the link", err)
+	}
+	if entries, err := os.ReadDir(kept); err != nil || len(entries) != 0 {
+		t.Errorf("the link's target holds %v (%v), want nothing", entries, err)
+	}
 }

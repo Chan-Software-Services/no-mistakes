@@ -8,6 +8,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strconv"
+
+	"github.com/kunchenguid/no-mistakes/internal/nofollow"
 )
 
 // newWorktreeStaging is the directory, beside the repository's worktrees
@@ -147,9 +149,11 @@ func (c *worktreeCreation) create(ctx context.Context, rev string) error {
 	// Stage the admin entry where git does not look.
 	stagingRoot := filepath.Join(c.commonDir, newWorktreeStaging)
 	worktreesDir := filepath.Join(c.commonDir, "worktrees")
-	if err := os.MkdirAll(stagingRoot, 0o755); err != nil {
+	staging, err := nofollow.OpenDir(stagingRoot)
+	if err != nil {
 		return fmt.Errorf("create %s: %w", stagingRoot, err)
 	}
+	_ = staging.Close()
 	if c.staging, err = os.MkdirTemp(stagingRoot, "wt-"); err != nil {
 		return fmt.Errorf("create staging directory: %w", err)
 	}
@@ -398,14 +402,14 @@ func (c *worktreeCreation) undo() {
 	if c.adminDir != "" {
 		// Out of worktrees/ in one step: deleted in place the entry would lose
 		// its lock before its directory, and be prunable in between.
-		trash := filepath.Join(c.commonDir, removedWorktreeTrash)
-		if err := os.MkdirAll(trash, 0o755); err == nil {
-			if holder, err := os.MkdirTemp(trash, "undo-"); err == nil {
-				if os.Rename(c.adminDir, filepath.Join(holder, filepath.Base(c.adminDir))) == nil {
-					c.adminDir = ""
-				}
-				_ = os.RemoveAll(holder)
+		if trash, err := nofollow.OpenDir(filepath.Join(c.commonDir, removedWorktreeTrash)); err == nil {
+			name := filepath.Base(c.adminDir)
+			_ = trash.RemoveAll(name)
+			if os.Rename(c.adminDir, filepath.Join(trash.Name(), name)) == nil {
+				c.adminDir = ""
+				_ = trash.RemoveAll(name)
 			}
+			_ = trash.Close()
 		}
 	}
 	if c.staging != "" {

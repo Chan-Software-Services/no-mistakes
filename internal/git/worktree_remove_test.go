@@ -340,6 +340,74 @@ func TestWorktreeRemoveFromANonBareRepository(t *testing.T) {
 
 // The daemon owns its run worktrees outright, so a lock somebody put on one
 // does not keep it: `git worktree remove --force` refuses a locked worktree.
+func TestWorktreeRemoveWritesItsLockInPlaceOfALink(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("needs Unix symlinks")
+	}
+	inEachRefFormat(t, func(t *testing.T, format string) {
+		f := newWorktreeRemoveFixture(t, format)
+		kept := filepath.Join(t.TempDir(), "kept")
+		if err := os.WriteFile(kept, []byte("kept\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		locked := filepath.Join(f.admin, "locked")
+		if err := os.Symlink(kept, locked); err != nil {
+			t.Fatal(err)
+		}
+		if err := WorktreeRemove(f.ctx, f.bare, f.wt); err != nil {
+			t.Fatalf("remove: %v", err)
+		}
+		if got, err := os.ReadFile(kept); err != nil || string(got) != "kept\n" {
+			t.Fatalf("the link's target changed: %q %v", got, err)
+		}
+		if info, err := os.Lstat(locked); err != nil || !info.Mode().IsRegular() {
+			t.Fatalf("the lock is not a file of its own: %v %v", info, err)
+		}
+	})
+}
+
+// The sweep deletes nothing through a link at one of the directories it keeps
+// in a gate.
+func TestWorktreeRemoveSweepsNothingThroughALink(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("needs Unix symlinks")
+	}
+	inEachRefFormat(t, func(t *testing.T, format string) {
+		for _, name := range []string{newWorktreeStaging, removedWorktreeTrash} {
+			t.Run(name, func(t *testing.T) {
+				f := newWorktreeRemoveFixture(t, format)
+				if err := WorktreeRemove(f.ctx, f.bare, f.wt); err != nil {
+					t.Fatalf("remove: %v", err)
+				}
+				old := time.Now().Add(-2 * (removedWorktreeGrace + creatingWorktreeGrace))
+				kept := t.TempDir()
+				inside := filepath.Join(kept, "inside")
+				if err := os.Mkdir(inside, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				link := filepath.Join(f.bare, name)
+				if err := os.RemoveAll(link); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(kept, link); err != nil {
+					t.Fatal(err)
+				}
+				for _, path := range []string{inside, filepath.Join(f.admin, "locked")} {
+					if err := os.Chtimes(path, old, old); err != nil {
+						t.Fatal(err)
+					}
+				}
+
+				sweepRemovedWorktreeAdmins(filepath.Join(f.bare, "worktrees"), "", time.Now())
+
+				if got := adminEntryNames(t, kept); len(got) != 1 || got[0] != "inside" {
+					t.Fatalf("the link's target holds %v, want what it held", got)
+				}
+			})
+		}
+	})
+}
+
 func TestWorktreeRemoveRemovesALockedWorktree(t *testing.T) {
 	inEachRefFormat(t, func(t *testing.T, format string) {
 		f := newWorktreeRemoveFixture(t, format)

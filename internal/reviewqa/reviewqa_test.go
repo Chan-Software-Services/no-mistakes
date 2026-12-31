@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -173,6 +174,54 @@ func TestMalformedMinorAndOrphanLinesAreNotedNotFatal(t *testing.T) {
 // owns. There is deliberately no question-writing counterpart: the reviewer
 // appends questions itself (see the package comment), so the question side's
 // contract is the READER's tolerance, covered by the Load tests.
+func TestAppendAnswerRefusesALinkWhereItWrites(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("needs symbolic links")
+	}
+	for _, linked := range []string{"answers file", "conversation directory", "evidence directory"} {
+		t.Run(linked, func(t *testing.T) {
+			outside := t.TempDir()
+			kept := filepath.Join(outside, AnswersFile)
+			if err := os.WriteFile(kept, []byte("kept\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			evidenceDir := filepath.Join(t.TempDir(), "evidence")
+			dir := Dir(evidenceDir)
+			at, to := filepath.Join(dir, AnswersFile), kept
+			switch linked {
+			case "conversation directory":
+				at, to = dir, outside
+			case "evidence directory":
+				at, to = evidenceDir, outside
+				if err := os.Mkdir(Dir(outside), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				kept = filepath.Join(Dir(outside), AnswersFile)
+				if err := os.WriteFile(kept, []byte("kept\n"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.MkdirAll(filepath.Dir(at), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(to, at); err != nil {
+				t.Fatal(err)
+			}
+
+			if err := AppendAnswer(dir, Answer{ID: "q1", Answer: "keep", AskOrdinal: 1}); err == nil {
+				t.Error("AppendAnswer() accepted a link")
+			}
+			got, err := os.ReadFile(kept)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(got) != "kept\n" {
+				t.Errorf("the link's target changed: %q", got)
+			}
+		})
+	}
+}
+
 func TestAppendAnswerRoundTripsAndValidates(t *testing.T) {
 	dir := Dir(t.TempDir())
 	// The line the reviewer's prompt actually produces: no asked_at, which

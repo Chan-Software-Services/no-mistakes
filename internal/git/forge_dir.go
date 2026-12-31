@@ -8,6 +8,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/kunchenguid/no-mistakes/internal/nofollow"
 )
 
 // forgeDirName names, in a gate, the repository that provider CLIs start in. It
@@ -18,7 +20,8 @@ const forgeDirName = "no-mistakes-forge"
 // ForgeDir is where a run's provider CLIs start when they must not start in its
 // worktree: a repository inside gateDir, in the files format, that has nothing
 // but the gate's origin. It makes the repository when it is not there, and
-// gives it the gate's origin when the two differ. Calls at once are safe.
+// gives it the gate's origin when the two differ. It refuses a link at either of
+// the repository's directories. Calls at once are safe.
 func ForgeDir(ctx context.Context, gateDir string) (string, error) {
 	url, err := GetConfiguredRemoteURL(ctx, gateDir, "origin")
 	if err != nil {
@@ -30,6 +33,9 @@ func ForgeDir(ctx context.Context, gateDir string) (string, error) {
 			return "", fmt.Errorf("make %s: %w", dir, err)
 		}
 	} else if err != nil {
+		return "", err
+	}
+	if err := checkForgeDir(dir); err != nil {
 		return "", err
 	}
 	config := filepath.Join(dir, ".git", "config")
@@ -47,13 +53,19 @@ func ForgeDir(ctx context.Context, gateDir string) (string, error) {
 
 // SweepForgeDir removes what a process that was killed in ForgeDir has left in
 // gateDir: a repository that was still being made, and a config that was still
-// being written. No call of ForgeDir for gateDir may run at the same time.
+// being written. It refuses a link where ForgeDir does. No call of ForgeDir for
+// gateDir may run at the same time.
 func SweepForgeDir(gateDir string) error {
 	var errs []error
-	for _, left := range []struct{ dir, prefix string }{
-		{gateDir, forgeDirName + "-"},
-		{filepath.Join(gateDir, forgeDirName, ".git"), "config-"},
-	} {
+	type leftover struct{ dir, prefix string }
+	lefts := []leftover{{gateDir, forgeDirName + "-"}}
+	forge := filepath.Join(gateDir, forgeDirName)
+	if err := checkForgeDir(forge); err == nil {
+		lefts = append(lefts, leftover{filepath.Join(forge, ".git"), "config-"})
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		errs = append(errs, err)
+	}
+	for _, left := range lefts {
 		entries, err := os.ReadDir(left.dir)
 		if err != nil && !errors.Is(err, fs.ErrNotExist) {
 			errs = append(errs, err)
@@ -65,6 +77,19 @@ func SweepForgeDir(gateDir string) error {
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// checkForgeDir refuses a forge repository at dir whose directory or .git
+// directory is not a directory of its own.
+func checkForgeDir(dir string) error {
+	for _, path := range []string{dir, filepath.Join(dir, ".git")} {
+		root, err := nofollow.Open(path)
+		if err != nil {
+			return err
+		}
+		_ = root.Close()
+	}
+	return nil
 }
 
 // makeForgeDir builds the repository under another name and renames it to dir,

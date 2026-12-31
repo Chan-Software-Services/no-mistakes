@@ -1,10 +1,12 @@
 package steps
 
 import (
+	"fmt"
 	"path/filepath"
 	"strings"
 
 	"github.com/kunchenguid/no-mistakes/internal/evidence"
+	"github.com/kunchenguid/no-mistakes/internal/nofollow"
 	"github.com/kunchenguid/no-mistakes/internal/pipeline"
 )
 
@@ -37,6 +39,21 @@ func testScratchDir(sctx *pipeline.StepContext) string {
 		return ""
 	}
 	return filepath.Join(dir, evidence.ScratchDirName)
+}
+
+// makeTestEvidenceDirs makes this run's evidence directory and the scratch
+// directory in it. It refuses a link at either name.
+func makeTestEvidenceDirs(evidenceDir string) error {
+	dir, err := nofollow.OpenDir(evidenceDir)
+	if err != nil {
+		return fmt.Errorf("create test evidence dir: %w", err)
+	}
+	defer dir.Close()
+	scratch, err := nofollow.Subdir(dir, evidence.ScratchDirName)
+	if err != nil {
+		return fmt.Errorf("create test scratch dir: %w", err)
+	}
+	return scratch.Close()
 }
 
 // testRunToken is the short, lowercase token the Test prompt asks the agent

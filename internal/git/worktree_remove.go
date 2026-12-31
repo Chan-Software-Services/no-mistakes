@@ -4,10 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/kunchenguid/no-mistakes/internal/nofollow"
 )
 
 // removedWorktreeGrace is how long the leftover admin entry of a removed
@@ -102,7 +105,7 @@ func WorktreeRemove(ctx context.Context, repoDir, wtPath string) error {
 	}
 	sweepRemovedWorktreeAdmins(filepath.Dir(adminDir), adminDir, time.Now())
 
-	if err := os.WriteFile(filepath.Join(adminDir, worktreeAdminLocked), []byte(removedWorktreeLockReason), 0o644); err != nil {
+	if err := nofollow.ReplaceFile(filepath.Join(adminDir, worktreeAdminLocked), []byte(removedWorktreeLockReason), 0o644); err != nil {
 		return fmt.Errorf("lock worktree admin directory %s: %w", adminDir, err)
 	}
 	if err := os.Remove(filepath.Join(adminDir, worktreeAdminGitdir)); err != nil && !os.IsNotExist(err) {
@@ -289,8 +292,7 @@ func sweepRemovedWorktreeAdmins(worktreesDir, skip string, now time.Time) {
 	if err != nil {
 		return
 	}
-	trash := filepath.Join(filepath.Dir(worktreesDir), removedWorktreeTrash)
-	swept := false
+	var trash *os.Root
 	for _, entry := range entries {
 		dir := filepath.Join(worktreesDir, entry.Name())
 		if !entry.IsDir() || dir == skip {
@@ -302,19 +304,22 @@ func sweepRemovedWorktreeAdmins(worktreesDir, skip string, now time.Time) {
 		if !sweepableAdminLock(filepath.Join(dir, worktreeAdminLocked), now) {
 			continue
 		}
-		if err := os.MkdirAll(trash, 0o755); err != nil {
-			return
+		if trash == nil {
+			if trash, err = nofollow.OpenDir(filepath.Join(filepath.Dir(worktreesDir), removedWorktreeTrash)); err != nil {
+				return
+			}
+			defer trash.Close()
 		}
-		target := filepath.Join(trash, entry.Name())
-		_ = os.RemoveAll(target)
-		if err := os.Rename(dir, target); err == nil {
-			swept = true
-		}
+		_ = trash.RemoveAll(entry.Name())
+		_ = os.Rename(dir, filepath.Join(trash.Name(), entry.Name()))
 	}
-	if swept {
+	if trash != nil {
 		// Whatever is in the trash is already out of git's sight, an entry an
 		// interrupted sweep left there included.
-		_ = removeAllExcept(trash)
+		left, _ := fs.ReadDir(trash.FS(), ".")
+		for _, entry := range left {
+			_ = trash.RemoveAll(entry.Name())
+		}
 	}
 }
 
@@ -343,7 +348,12 @@ func sweepableAdminLock(lock string, now time.Time) bool {
 // stagingRoot whose modification time is older than creatingWorktreeGrace: the
 // admin entry a WorktreeAdd staged and died before renaming in.
 func sweepDeadWorktreeStaging(stagingRoot string, now time.Time) {
-	entries, err := os.ReadDir(stagingRoot)
+	staging, err := nofollow.Open(stagingRoot)
+	if err != nil {
+		return
+	}
+	defer staging.Close()
+	entries, err := fs.ReadDir(staging.FS(), ".")
 	if err != nil {
 		return
 	}
@@ -355,6 +365,6 @@ func sweepDeadWorktreeStaging(stagingRoot string, now time.Time) {
 		if err != nil || now.Sub(info.ModTime()) < creatingWorktreeGrace {
 			continue
 		}
-		_ = os.RemoveAll(filepath.Join(stagingRoot, entry.Name()))
+		_ = staging.RemoveAll(entry.Name())
 	}
 }

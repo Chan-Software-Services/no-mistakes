@@ -25,6 +25,7 @@ import (
 	"github.com/kunchenguid/no-mistakes/internal/git"
 	"github.com/kunchenguid/no-mistakes/internal/ipc"
 	"github.com/kunchenguid/no-mistakes/internal/launcher"
+	"github.com/kunchenguid/no-mistakes/internal/nofollow"
 	"github.com/kunchenguid/no-mistakes/internal/paths"
 	"github.com/kunchenguid/no-mistakes/internal/pipeline"
 	"github.com/kunchenguid/no-mistakes/internal/pipeline/steps"
@@ -677,8 +678,13 @@ func (m *RunManager) cleanupRunEvidence(cfg *config.Config, runID string) {
 	root := m.paths.EvidenceRoot(configured)
 	// The test step creates its scratch directory up front too; an empty one
 	// goes first so it cannot keep an otherwise empty run directory alive.
-	if err := os.Remove(filepath.Join(root, runID, evidence.ScratchDirName)); err != nil && !os.IsNotExist(err) {
-		slog.Debug("run test scratch kept", "run_id", runID, "reason", err)
+	// Nothing is removed from behind a link at the run's evidence folder;
+	// the removal below takes the link itself.
+	if dir, err := nofollow.Open(filepath.Join(root, runID)); err == nil {
+		if err := dir.Remove(evidence.ScratchDirName); err != nil && !os.IsNotExist(err) {
+			slog.Debug("run test scratch kept", "run_id", runID, "reason", err)
+		}
+		dir.Close()
 	}
 	if err := os.Remove(filepath.Join(root, runID)); err != nil && !os.IsNotExist(err) {
 		slog.Debug("run evidence kept", "run_id", runID, "reason", err)
