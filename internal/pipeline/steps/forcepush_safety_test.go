@@ -154,7 +154,7 @@ func TestPushStep_RefusesToClobberAdvancedUpstreamBranch(t *testing.T) {
 	os.WriteFile(filepath.Join(dir, "feature.txt"), []byte("feature"), 0o644)
 	gitCmd(t, dir, "add", "-A")
 	gitCmd(t, dir, "commit", "-m", "feature")
-	gitCmd(t, dir, "push", "origin", "feature") // last-seen origin == H1, tracking ref set
+	gitCmd(t, dir, "push", "origin", "feature") // origin == H1, and so is the tracking ref
 
 	// Out-of-band push advances origin/feature with work the worktree never saw.
 	other := t.TempDir()
@@ -219,8 +219,8 @@ func TestForcePushRun_RefusesToClobberOutOfBandBranchCommit(t *testing.T) {
 	gitCmd(t, dir, "remote", "add", "origin", upstream)
 	gitCmd(t, dir, "push", "origin", "main")
 
-	// Feature branch v1 (M0 + A), pushed to origin. This is the gate's last
-	// observed branch head and sets the local origin/feature tracking ref.
+	// Feature branch v1 (M0 + A), pushed to origin, which sets the local
+	// origin/feature tracking ref.
 	gitCmd(t, dir, "checkout", "-b", "feature")
 	os.WriteFile(filepath.Join(dir, "feature.txt"), []byte("v1"), 0o644)
 	gitCmd(t, dir, "add", "-A")
@@ -442,10 +442,14 @@ func TestPushStep_SecondRewriteWithNoRecordedPublication(t *testing.T) {
 		// unmarked leaves the earlier runs without the gate push mark.
 		unmarked bool
 		// gone records an earlier submission the repository no longer holds.
-		gone      bool
+		gone bool
+		// recorded gives the first earlier run a publication the remote has
+		// since left.
+		recorded  bool
 		publishes bool
 	}{
 		{name: "remote holds an earlier submission", publishes: true},
+		{name: "a publication is recorded", recorded: true},
 		{name: "remote holds a commit no run submitted", unseen: true},
 		{name: "rerun head holds that commit by fast-forward", unseen: true, rerun: "fast-forward"},
 		{name: "rerun head holds that commit by merge", unseen: true, rerun: "merge"},
@@ -514,7 +518,13 @@ func TestPushStep_SecondRewriteWithNoRecordedPublication(t *testing.T) {
 			if tc.gone {
 				submitted = strings.Repeat("1", 40)
 			}
-			insertRun(submitted, main, !tc.unmarked)
+			earliest := insertRun(submitted, main, !tc.unmarked)
+			if tc.recorded {
+				binding := db.PushBinding{HeadSHA: main, TargetKind: "upstream", TargetFingerprint: "fingerprint", Ref: "refs/heads/feature"}
+				if err := sctx.DB.UpdateRunPushBinding(earliest.ID, binding); err != nil {
+					t.Fatal(err)
+				}
+			}
 			insertRun(second, first, !tc.unmarked)
 			if rerunHead != "" {
 				insertRun(rerunHead, second, false)
@@ -547,6 +557,108 @@ func TestPushStep_SecondRewriteWithNoRecordedPublication(t *testing.T) {
 			}
 			if err == nil || !strings.Contains(err.Error(), "refusing to force-push") {
 				t.Fatalf("push error = %v, want a refusal", err)
+			}
+		})
+	}
+}
+
+// The operator replayed the remote branch's commits onto a newer base, submitted
+// that, and amended it. The head carries those commits by patch-id, though the
+// run's base already holds the replayed copies.
+func TestPushStep_PublishesAnAmendOfReplayedRemoteCommits(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		// unseen is the file added by a commit no run submitted to the remote
+		// branch.
+		unseen string
+		// reverted has the base branch add that file and revert it first.
+		reverted bool
+	}{
+		{name: "remote holds only the replayed commits"},
+		{name: "remote also holds a commit no run submitted", unseen: "other.txt"},
+		{name: "that commit re-applies a change the base branch reverted", unseen: "flag.txt", reverted: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			upstream, dir, main := unrecordedPublicationRepo(t)
+			gitCmd(t, dir, "checkout", "-b", "feature")
+			a := commitFile(t, dir, "a.txt", "a\n")
+			b := commitFile(t, dir, "b.txt", "b\n")
+			gitCmd(t, dir, "push", "origin", "feature")
+			remoteHead := b
+			if tc.unseen != "" {
+				other := t.TempDir()
+				gitCmd(t, other, "clone", upstream, ".")
+				gitCmd(t, other, "config", "user.name", "other")
+				gitCmd(t, other, "config", "user.email", "other@test.com")
+				gitCmd(t, other, "checkout", "feature")
+				remoteHead = commitFile(t, other, tc.unseen, "unseen\n")
+				gitCmd(t, other, "push", "origin", "feature")
+			}
+
+			gitCmd(t, dir, "checkout", "main")
+			if tc.reverted {
+				commitFile(t, dir, tc.unseen, "unseen\n")
+				gitCmd(t, dir, "revert", "--no-edit", "HEAD")
+			}
+			newMain := commitFile(t, dir, "moved.txt", "moved\n")
+			gitCmd(t, dir, "push", "origin", "main")
+			gitCmd(t, dir, "checkout", "feature")
+			gitCmd(t, dir, "reset", "--hard", newMain)
+			gitCmd(t, dir, "cherry-pick", a, b)
+			submitted := commitFile(t, dir, "c.txt", "c\n")
+			if err := os.WriteFile(filepath.Join(dir, "c.txt"), []byte("amended\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			gitCmd(t, dir, "add", "-A")
+			gitCmd(t, dir, "commit", "--amend", "-m", "change c.txt")
+			head := gitCmd(t, dir, "rev-parse", "HEAD")
+
+			sctx := newTestContext(t, &mockAgent{name: "test"}, dir, submitted, head, config.Commands{})
+			repo, err := sctx.DB.InsertRepo(dir, "https://github.com/test/repo", "main")
+			if err != nil {
+				t.Fatal(err)
+			}
+			insertRun := func(head, base string) *db.Run {
+				run, err := sctx.DB.InsertRun(repo.ID, "refs/heads/feature", head, base)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := sctx.DB.MarkRunGatePush(run.ID); err != nil {
+					t.Fatal(err)
+				}
+				return run
+			}
+			insertRun(submitted, main)
+			sctx.Repo, sctx.Run = repo, insertRun(head, submitted)
+			sctx.Repo.UpstreamURL = upstream
+
+			outcome, err := (&RebaseStep{}).Execute(sctx)
+			if err != nil {
+				t.Fatalf("rebase step: %v", err)
+			}
+			if outcome != nil && outcome.NeedsApproval {
+				t.Fatalf("unexpected approval from rebase: %s", outcome.Findings)
+			}
+			recordReviewApproval(t, sctx, head)
+
+			_, err = (&PushStep{}).Execute(sctx)
+			got := gitCmd(t, upstream, "rev-parse", "refs/heads/feature")
+			if tc.unseen == "" {
+				if err != nil {
+					t.Fatalf("push step refused a head that carries every remote commit: %v", err)
+				}
+				if got != head {
+					t.Fatalf("upstream feature = %s, want %s", got, head)
+				}
+				return
+			}
+			if got != remoteHead {
+				t.Fatalf("upstream feature = %s, want %s kept", got, remoteHead)
+			}
+			if err == nil || !strings.Contains(err.Error(), "refusing to force-push") || !strings.Contains(err.Error(), "carries 1 commit(s)") {
+				t.Fatalf("push error = %v, want a refusal for the one unseen commit", err)
 			}
 		})
 	}

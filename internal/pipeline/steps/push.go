@@ -163,7 +163,8 @@ func publishRunHead(sctx *pipeline.StepContext, headBeingPushed, localRefUpdate 
 	if lastPublished == "" {
 		operatorSubmitted = earlierOperatorSubmissions(sctx, branch)
 	}
-	decision, err := resolveForcePushDecision(gitRun, pushURL, ref, headBeingPushed, lastPublished, sctx.Run.BaseSHA, operatorSubmitted...)
+	baseTip := "refs/remotes/origin/" + effectivePRBaseBranch(sctx)
+	decision, err := resolveForcePushDecision(gitRun, pushURL, ref, headBeingPushed, lastPublished, sctx.Run.BaseSHA, baseTip, operatorSubmitted...)
 	if err != nil {
 		return fmt.Errorf("push to %s: %w", pushTarget, err)
 	}
