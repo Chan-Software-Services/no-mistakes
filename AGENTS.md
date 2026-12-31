@@ -8,7 +8,7 @@ Safest local verification sequence after non-trivial changes:
 
 - `gofmt -w .`
 - `make lint` (generated-skill drift check plus `go vet`)
-- `go test -race ./...` (the e2e suite is behind the `e2e` build tag and excluded)
+- `go test -race -timeout 30m ./...` (the e2e suite is behind the `e2e` build tag and excluded; go's default limit of 10 minutes a package is too short for a healthy package on a busy machine)
 - `make e2e` when touching agent integrations, the e2e harness, or recorded fixtures
 - `go build -o ./bin/no-mistakes ./cmd/no-mistakes`
 
@@ -37,7 +37,7 @@ Safest local verification sequence after non-trivial changes:
 - The CI step never counts or limits fix rounds (the executor enforces `auto_fix.ci`); review-bot checks park as ask-user and never spend a round; a published repair must call `sctx.MarkRunning()`, and after a repair a still-red check without fresh evidence keeps the monitor waiting rather than re-escalating. Classification reads provider structure only. Owner: `ci-monitor` skill.
 - Screens run their bubbletea program through `teaprogram.Run`, never `tea.NewProgram(...).Run`: bubbletea v1's own signal handler hangs a program signalled while it closes.
 - `types.Finding` fields are copied explicitly by `Finding.UnmarshalJSON` and `findingWire`; a new field must be added there or it drops on every parse.
-- The Rebase step only moves the head forward and only merges, through `internal/pipeline/steps/integrate.go`: the one shared `mergeIntoWorktree` (the CI conflict repair must reuse it, never a second integration path), its result verified, and publication is a fast-forward without `--force`. No agent ever resolves a conflict: a conflict on any target restores the step-entry head (verified, fail-closed) and parks one `ask-user` finding per file. `rebase.strategy` accepts only `merge`. Owner: `branch-sync-and-push-safety` skill.
+- The Rebase step only moves the head forward and only merges, through `internal/pipeline/steps/integrate.go`: the one shared `mergeIntoWorktree` (the CI conflict repair must reuse it, never a second integration path), its result verified, and publication is a fast-forward without `--force` when the remote head is an ancestor of the pushed head; any other update of an existing branch that `resolveForcePushDecision` allows uses a `--force-with-lease` anchored to the remote head it read. No agent ever resolves a conflict: a conflict on any target restores the step-entry head (verified, fail-closed) and parks one `ask-user` finding per file. `rebase.strategy` accepts only `merge`. Owner: `branch-sync-and-push-safety` skill.
 - Push attests the proposed head in an existing PR before pushing, and an attestation write failure aborts the push; the protocol is single-publisher by design (no cross-publisher coordination without a separate requirement).
 - Private-mirror reconciliation archives a branch's exact head before deleting its ref and restores that archive when settlement fails and no intervening ref appeared; `push.go` settles shared gate/worktree refs only once. Owner: `concepts/gate-model.md`.
 - OpenCode 1: a failed turn that already ran a tool is never retried or sent through the prompt-only fallback (both replay its side effects in a fresh session), and retry trusts opencode's `isRetryable`, never substring matching. Errors decode from the nested `data` payload, and the general `info.error` branch stays after the tool-choice conflict checks that trigger the fallback. Owner, and where new drift is recorded: comments in `internal/agent/opencode*.go`.
