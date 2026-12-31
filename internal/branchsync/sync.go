@@ -436,6 +436,20 @@ func (s *Service) gateContextRefusal(ctx context.Context) (State, bool) {
 	return State{State: StateAmbiguousContext, Safety: gatecontext.ErrorCode, Error: gatecontext.RefusalMessage(result)}, true
 }
 
+// shareGateRefs shares the gate's ref lock for a method that writes the gate's
+// refs, so that it does not write while the gate is being converted to another
+// ref format. blocked means the lock was not taken and refusal says why.
+func (s *Service) shareGateRefs(ctx context.Context) (unlock func(), refusal State, blocked bool) {
+	if strings.TrimSpace(s.GateDir) == "" {
+		return func() {}, State{}, false
+	}
+	unlock, err := git.ShareGateRefs(ctx, s.GateDir)
+	if err != nil {
+		return nil, State{State: StateAmbiguousContext, Safety: "blocked_gate_refs_in_use", Error: err.Error()}, true
+	}
+	return unlock, State{}, false
+}
+
 // Apply repeats remote and mutable-precondition checks, then advances the clean
 // checked-out branch to the exact pipeline-bound SHA. Ordinary behind branches
 // use a strict fast-forward. Equivalent-diverged branches first anchor the
@@ -444,6 +458,11 @@ func (s *Service) Apply(ctx context.Context) State {
 	if refusal, blocked := s.gateContextRefusal(ctx); blocked {
 		return refusal
 	}
+	unlock, refusal, blocked := s.shareGateRefs(ctx)
+	if blocked {
+		return refusal
+	}
+	defer unlock()
 	plan := s.Refresh(ctx)
 	if plan.State == StateSynchronized || plan.State == StateMergedRemoteRemoved {
 		plan.Changed = false
@@ -543,6 +562,11 @@ func (s *Service) BindRecoveryArchive(ctx context.Context, archiveRef string) St
 	if refusal, blocked := s.gateContextRefusal(ctx); blocked {
 		return refusal
 	}
+	unlock, refusal, blocked := s.shareGateRefs(ctx)
+	if blocked {
+		return refusal
+	}
+	defer unlock()
 	state, run, _ := s.inspect(ctx)
 	if run == nil || state.State != StatePipelineOwned || !terminalRunStatus(run.Status) || !unpublishedPipelineHead(run) || run.CustodyReturnedAt != nil {
 		return blockedPlan(state, state.State, "blocked_recover_archive_not_applicable", "an archive can be bound only to the selected terminal run that still owns an unpublished pipeline head; no files or refs were changed")
@@ -682,6 +706,11 @@ func (s *Service) Recover(ctx context.Context, keepLocal bool) State {
 	if refusal, blocked := s.gateContextRefusal(ctx); blocked {
 		return refusal
 	}
+	unlock, refusal, blocked := s.shareGateRefs(ctx)
+	if blocked {
+		return refusal
+	}
+	defer unlock()
 	state, run, _ := s.inspect(ctx)
 	if run != nil && run.CustodyReturnedAt != nil {
 		state.Recovered = true
@@ -1405,6 +1434,11 @@ func (s *Service) AdoptPublished(ctx context.Context) State {
 	if refusal, blocked := s.gateContextRefusal(ctx); blocked {
 		return refusal
 	}
+	unlock, refusal, blocked := s.shareGateRefs(ctx)
+	if blocked {
+		return refusal
+	}
+	defer unlock()
 	state, run, ok := s.inspect(ctx)
 	if !ok || run == nil || state.State != StateCustodyReturned || run.CustodyReturnedAt == nil || state.Relation != RelationDiverged {
 		return blockedPlan(state, state.State, "blocked_adopt_published_not_applicable", "adopting a published head requires a custody-returned branch whose local and preserved histories have diverged; no files or gate refs were changed")

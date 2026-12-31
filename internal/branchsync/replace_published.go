@@ -111,6 +111,11 @@ func (s *Service) ReplacePublished(ctx context.Context) State {
 	if refusal, blocked := s.gateContextRefusal(ctx); blocked {
 		return refusal
 	}
+	unlock, refusal, blocked := s.shareGateRefs(ctx)
+	if blocked {
+		return refusal
+	}
+	defer unlock()
 	state, run, _ := s.inspect(ctx)
 	if blocked, refused := s.replacePublishedLocalProofs(ctx, state, run); refused {
 		return blocked
