@@ -192,7 +192,7 @@ func TestPiProfileRecoveryUsesPersistedPinAndLegacyUsesLiveConfig(t *testing.T) 
 		if err != nil {
 			t.Fatal(err)
 		}
-		cfg, err := NewRunManager(d, p, nil).loadRecoveredConfig(context.Background(), reloaded, repo, dir)
+		cfg, err := NewRunManager(d, p, nil).loadRecoveredConfig(context.Background(), loadGlobalConfig(t, p), reloaded, repo, dir)
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -21,6 +21,7 @@ import (
 	"github.com/kunchenguid/no-mistakes/internal/gateguidance"
 	"github.com/kunchenguid/no-mistakes/internal/git"
 	"github.com/kunchenguid/no-mistakes/internal/ipc"
+	"github.com/kunchenguid/no-mistakes/internal/launcher"
 	"github.com/kunchenguid/no-mistakes/internal/paths"
 	"github.com/kunchenguid/no-mistakes/internal/reviewqa"
 	"github.com/kunchenguid/no-mistakes/internal/safeurl"
@@ -224,7 +225,7 @@ func (e *Executor) RespondWithOverrides(step types.StepName, action types.Approv
 // the cause message is preserved as the run's error in the DB.
 func (e *Executor) Execute(ctx context.Context, run *db.Run, repo *db.Repo, workDir string) error {
 	e.workDir = workDir
-	ctx = e.runContext(ctx)
+	ctx = e.runContext(ctx, workDir)
 	// Mark run as running. Route write failures through failRun so the
 	// in-memory lifecycle and subscriber stream still become terminal instead
 	// of leaving a silent pending run.
@@ -415,7 +416,7 @@ func ValidateRecoveredRun(database *db.DB, run *db.Run, steps []Step) error {
 // an error so startup recovery can fail the run rather than guessing.
 func (e *Executor) Resume(ctx context.Context, run *db.Run, repo *db.Repo, workDir string) error {
 	e.workDir = workDir
-	ctx = e.runContext(ctx)
+	ctx = e.runContext(ctx, workDir)
 	if repo == nil {
 		return fmt.Errorf("recovered run has no repository")
 	}
@@ -657,7 +658,10 @@ func (e *Executor) Resume(ctx context.Context, run *db.Run, repo *db.Repo, workD
 	}
 }
 
-func (e *Executor) runContext(ctx context.Context) context.Context {
+func (e *Executor) runContext(ctx context.Context, workDir string) context.Context {
+	if e.config != nil {
+		ctx = launcher.WithRun(ctx, launcher.Run{Dir: workDir, Path: e.config.CommandLauncher})
+	}
 	if e.forge == nil {
 		return ctx
 	}
@@ -1901,7 +1905,9 @@ func (e *Executor) reconcileTerminalRunHead(run *db.Run) (string, bool) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	observed, err := git.HeadSHA(ctx, e.workDir)
+	// The gate answers, so that the head of a run whose launcher is gone is not
+	// lost with its worktree.
+	observed, repoDir, err := git.RunHead(ctx, e.paths.RepoDir(recordedRun.RepoID), e.workDir)
 	if err != nil {
 		slog.Warn("failed to resolve worktree head before terminalization", "run", run.ID, "error", err)
 		return "", false
@@ -1911,22 +1917,22 @@ func (e *Executor) reconcileTerminalRunHead(run *db.Run) (string, bool) {
 		return "", false
 	}
 	if observed == recorded {
-		if !e.preserveUnpublishedTerminalHead(ctx, recordedRun, observed) {
+		if !e.preserveUnpublishedTerminalHead(ctx, repoDir, recordedRun, observed) {
 			return "", false
 		}
 		return recorded, true
 	}
-	if _, err := git.Run(ctx, e.workDir, "merge-base", "--is-ancestor", recorded, observed); err != nil {
+	if _, err := git.Run(ctx, repoDir, "merge-base", "--is-ancestor", recorded, observed); err != nil {
 		slog.Warn("worktree head is not a verified descendant before terminalization", "run", run.ID, "error", err)
 		return "", false
 	}
-	if !e.preserveUnpublishedTerminalHead(ctx, recordedRun, observed) {
+	if !e.preserveUnpublishedTerminalHead(ctx, repoDir, recordedRun, observed) {
 		return "", false
 	}
 	return observed, true
 }
 
-func (e *Executor) preserveUnpublishedTerminalHead(ctx context.Context, run *db.Run, head string) bool {
+func (e *Executor) preserveUnpublishedTerminalHead(ctx context.Context, repoDir string, run *db.Run, head string) bool {
 	if run == nil || head == "" {
 		return false
 	}
@@ -1942,7 +1948,7 @@ func (e *Executor) preserveUnpublishedTerminalHead(ctx context.Context, run *db.
 	if head == published {
 		return true
 	}
-	if err := custody.PreserveRecoveryHead(ctx, e.workDir, run.ID, head); err != nil {
+	if err := custody.PreserveRecoveryHead(ctx, repoDir, run.ID, head); err != nil {
 		slog.Warn("failed to anchor unpublished terminal head", "run", run.ID, "head", head, "error", err)
 		return false
 	}

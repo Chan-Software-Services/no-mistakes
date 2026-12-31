@@ -96,10 +96,9 @@ work unchanged.
 The gate keeps its refs in Git's reftable format.
 It keeps them as files on Git before 2.48 and on Windows.
 `init` on an existing gate keeps the format the gate has.
+An existing gate with files keeps them until a daemon start [converts it](/no-mistakes/concepts/daemon/#converting-gates-to-reftable), which it does not do on a file system that cannot exchange two directories in one step.
 
-A program that opens the repository by itself or by a library, instead of running `git`, reads a reftable gate only if it knows reftable.
-That goes for a project's tool, an agent, or a client that uses the gate's path.
-A Git older than 2.45 cannot read it either, when it is not the one No-mistakes runs: a client's Git that serves its own push by the gate's path, or one that a project command brings.
+A Git older than 2.45, and a program that reads the repository without `git` and does not know reftable, [cannot read such a gate](#changes-that-need-no-setting).
 
 ### Private mirror reconciliation
 
@@ -165,21 +164,25 @@ CLI would need to stay attached to every run.
 The worktree is where `no-mistakes` can safely merge a moved base, run commands, let the
 agent edit files, and commit fixes. Your day-to-day working tree stays clean.
 
+The Git commands of a run that work on that checkout run in the worktree: the checkout that fills it, reading the status and the diffs, merging the moved base, and committing fixes.
+A run's Git that reaches a remote runs in the gate, and `fetch`, `pull`, `push`, `ls-remote` and `clone` are refused in a run's worktree.
+The gate also has the Git that creates, lists and removes worktrees, reads the trusted config, builds the evidence branch, and reads and keeps a run's last head.
+With [`command_launcher`](/no-mistakes/reference/global-config/#command_launcher) set, every Git command in the worktree or in a submodule below it starts through your program, without logins, and Git in the gate does not.
+
 ## Changes that need no setting
 
 No setting turns these off.
-The first four hold wherever a gate keeps its refs as reftable, and the last holds on every gate.
+Points 1 to 3 and 5 hold wherever a gate keeps its refs as reftable, 4, 8 and 9 come with converting a gate that had them as files, and 6 and 7 hold on every gate.
 
-1. A program that opens the repository by itself or by a library, instead of running `git`, works only if it knows reftable.
-   That goes for a project's own tool and for a real agent in a run's worktree, and for a client that fetches from the gate or pushes to it by its path.
-2. A Git older than 2.45 cannot read a reftable gate; it stops with an error about the repository extension `refstorage`.
-   No-mistakes checks only the Git it runs itself, so this meets a client whose own older Git serves its push or fetch by the gate's path, and a project command that brings its own Git.
-3. An older no-mistakes binary that runs `init` on a reftable gate hides its refs until the newer version's `init` or daemon start repairs it.
-   The repair drops the refs that the older binary wrote in between; that is no branch, since it cannot write one there.
-4. `gh`, `glab`, `az`, `forgejo-axi` and `tea` start in a small repository inside the gate, `no-mistakes-forge`, which has only the gate's `origin`, and no longer in the run's worktree.
-   A relative [`forgejo_axi_path`](/no-mistakes/reference/global-config/#forgejo_axi_path) with a slash in it is no longer found there.
-5. A run's `fetch`, `push` and `ls-remote` start in the gate, no longer in the run's worktree, and those fetches write no `FETCH_HEAD`.
-   So does the local Git that belongs to them: reading the trusted config, building the evidence branch, and reading and keeping a run's last head.
+1. A program that opens the repository by itself or by a library, instead of running `git`, works only if it knows reftable, whether it is a project's own tool, a real agent in a run's worktree, or a client that fetches from the gate or pushes to it by its path.
+2. A Git older than 2.45 cannot read a reftable gate and stops with an error about the repository extension `refstorage`, which can meet a client whose own older Git serves its push or fetch by the gate's path, or a project command that brings its own Git, since No-mistakes checks only the Git it runs itself.
+3. An older no-mistakes binary that runs `init` on a reftable gate hides its refs until the newer version's `init` or daemon start repairs it, and that repair drops the refs the older binary wrote in between, which is no branch, since it cannot write one there.
+4. A daemon start takes up to about 10 seconds more while it [converts gates](/no-mistakes/concepts/daemon/#converting-gates-to-reftable), and again at each later start while a gate has not been converted in that time.
+5. `gh`, `glab`, `az`, `forgejo-axi` and `tea` start in a small repository inside the gate, `no-mistakes-forge`, which has only the gate's `origin`, and no longer in the run's worktree, so a relative [`forgejo_axi_path`](/no-mistakes/reference/global-config/#forgejo_axi_path) with a slash in it is no longer found there.
+6. A global config that cannot be read also stops Git in a run's worktree for a caller outside the run's own context, such as the diff of a parked run, with the config's error.
+7. A run's `fetch`, `push` and `ls-remote` start in the gate, no longer in the run's worktree, and those fetches write no `FETCH_HEAD`, and so does the local Git that belongs to them: reading the trusted config, building the evidence branch, and reading and keeping a run's last head.
+8. `init`, `sync` and the reconciliation of a stale branch wait 30 seconds at most for a conversion under way, and then fail with `the gate's refs are in use by another no-mistakes process; try again`, with nothing changed.
+9. A push to the gate that an earlier daemon admitted, and whose ref Git writes only while a new daemon's start converts the gate, [can exit 0 with its ref missing](/no-mistakes/concepts/daemon/#converting-gates-to-reftable) from the gate; the client is told that the pipeline was not notified, and pushing again works.
 
 ## Component overview
 

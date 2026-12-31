@@ -117,6 +117,31 @@ func WorktreeRemove(ctx context.Context, repoDir, wtPath string) error {
 	return nil
 }
 
+// WorktreeHead returns the commit at HEAD of the worktree at wtPath, read in the
+// repository at gateDir. No git starts in the worktree, so the answer does not
+// depend on the launcher. Where wtPath is no worktree of that repository it
+// returns ErrNotLinkedWorktree.
+func WorktreeHead(ctx context.Context, gateDir, wtPath string) (string, error) {
+	adminDir, err := worktreeAdminDir(ctx, gateDir, wtPath)
+	if err != nil {
+		return "", err
+	}
+	return Run(ctx, gateDir, "rev-parse", "--verify", "worktrees/"+filepath.Base(adminDir)+"/HEAD^{commit}")
+}
+
+// RunHead reads the head of a run's worktree without a git command in it where it
+// can, and returns it with the repository to ask about it: the gate, or wtPath
+// itself where wtPath is no linked worktree of the gate, which the removal
+// refuses and so leaves on disk.
+func RunHead(ctx context.Context, gateDir, wtPath string) (head, repoDir string, err error) {
+	head, err = WorktreeHead(ctx, gateDir, wtPath)
+	if !errors.Is(err, ErrNotLinkedWorktree) {
+		return head, gateDir, err
+	}
+	head, err = HeadSHA(ctx, wtPath)
+	return head, wtPath, err
+}
+
 // worktreeAdminDir returns the admin directory (<common dir>/worktrees/<id>) of
 // the linked worktree at wtPath, read from the worktree's own .git file, and
 // fails unless it is an entry of repoDir's worktrees directory.

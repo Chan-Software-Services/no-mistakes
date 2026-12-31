@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -276,5 +277,80 @@ func TestProviderCLIsDoNotStartThroughTheLauncher(t *testing.T) {
 	}
 	if got := records(); len(got) != 0 {
 		t.Errorf("started through the launcher: %+v", got)
+	}
+}
+
+// The steps' git in the worktree is a project command to the launcher, and
+// their git in the gate keeps its login.
+func TestStepGitStartsThroughTheLauncherOnlyInTheWorktree(t *testing.T) {
+	t.Setenv("GH_TOKEN", "planted-token")
+	dir, baseSHA, headSHA := setupGitRepo(t)
+	launch, records := recordingLauncher(t)
+	sctx := newTestContext(t, &mockAgent{name: "test"}, dir, baseSHA, headSHA, config.Commands{})
+	gate := setupGateMirror(t, sctx)
+	sctx.Config.CommandLauncher = launch
+	// An alias that prints the login git itself was started with.
+	const alias = `!printf %s "${GH_TOKEN-unset}"`
+	gitCmd(t, dir, "config", "alias.login", alias)
+	gitCmd(t, gate, "config", "alias.login", alias)
+	below := filepath.Join(dir, "below")
+	if err := os.Mkdir(below, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	for name, call := range map[string]struct {
+		run      func() (string, error)
+		token    string
+		launched bool
+	}{
+		"stepGitRun":         {func() (string, error) { return stepGitRun(sctx, "login") }, "unset", true},
+		"below the worktree": {func() (string, error) { return stepGitRunRawIn(sctx, below, "login") }, "unset", true},
+		"stepGateGitRun":     {func() (string, error) { return stepGateGitRun(sctx, "login") }, "planted-token", false},
+	} {
+		before := len(records())
+		got, err := call.run()
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if got := strings.TrimSpace(got); got != call.token {
+			t.Errorf("%s: GH_TOKEN seen by git = %q, want %q", name, got, call.token)
+		}
+		if launched := len(records()) > before; launched != call.launched {
+			t.Errorf("%s: started through the launcher = %v, want %v", name, launched, call.launched)
+		}
+	}
+}
+
+func TestStepGitRefusesRemoteGitInTheWorktreeOfAGatedRun(t *testing.T) {
+	dir, baseSHA, headSHA := setupGitRepo(t)
+	sctx := newTestContext(t, &mockAgent{name: "test"}, dir, baseSHA, headSHA, config.Commands{})
+	upstream := t.TempDir()
+	gitCmd(t, upstream, "init", "--bare")
+	gitCmd(t, dir, "remote", "set-url", "origin", upstream)
+	setupGateMirror(t, sctx)
+
+	const want = "git ls-remote reaches a remote and must run in the gate repository, not in a run's worktree"
+	if _, err := stepGitRun(sctx, "ls-remote", "origin"); err == nil || err.Error() != want {
+		t.Errorf("in the worktree: error = %v, want %q", err, want)
+	}
+	if _, err := stepGateGitRun(sctx, "ls-remote", "origin"); err != nil {
+		t.Errorf("in the gate: %v", err)
+	}
+}
+
+// A launcher that starts nothing is not git answering with a failure.
+func TestStepGitLauncherRefusalIsNotAnExitStatusAnswer(t *testing.T) {
+	dir, baseSHA, headSHA := setupGitRepo(t)
+	sctx := newTestContext(t, &mockAgent{name: "test"}, dir, baseSHA, headSHA, config.Commands{})
+	sctx.Config.CommandLauncher = writeLauncher(t, "echo 'launch: no' >&2\nexit 125")
+
+	_, err := stepGitRun(sctx, "merge-base", "--is-ancestor", headSHA, baseSHA)
+	var refused *launcher.RefusedError
+	var exit *exec.ExitError
+	if !errors.As(err, &refused) || errors.As(err, &exit) {
+		t.Fatalf("error = %v, want the launcher's refusal and no exit status", err)
+	}
+	if !strings.Contains(err.Error(), "launch: no") {
+		t.Errorf("error %q does not carry the launcher's line", err)
 	}
 }

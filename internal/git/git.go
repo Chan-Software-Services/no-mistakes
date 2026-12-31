@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/kunchenguid/no-mistakes/internal/launcher"
 	"github.com/kunchenguid/no-mistakes/internal/safeurl"
 	"github.com/kunchenguid/no-mistakes/internal/shellenv"
 	"github.com/kunchenguid/no-mistakes/internal/winproc"
@@ -99,7 +100,20 @@ func runInDirWithEnvRaw(ctx context.Context, dir string, extraEnv []string, args
 	return runInDirWithEnvAndInputRaw(ctx, dir, extraEnv, "", args...)
 }
 
+// runInDirWithEnvAndInputRaw is where every git command of this package
+// starts, the ones that look for the user's checkout and InitBare's own aside.
+// In a run's worktree it starts through the configured launcher (launcher.ForDir),
+// and reaches no remote.
 func runInDirWithEnvAndInputRaw(ctx context.Context, dir string, extraEnv []string, input string, args ...string) ([]byte, error) {
+	run, inRun, err := launcher.ForDir(ctx, dir)
+	if err != nil {
+		return nil, fmt.Errorf("git %s: %w", safeurl.RedactText(strings.Join(args, " ")), err)
+	}
+	if inRun {
+		if err := RefuseRemoteInWorktree(args); err != nil {
+			return nil, err
+		}
+	}
 	clearStaleMaintenanceLock(dir, args, extraEnv)
 	cmd := exec.CommandContext(ctx, "git", args...)
 	cmd.Dir = dir
@@ -114,6 +128,9 @@ func runInDirWithEnvAndInputRaw(ctx context.Context, dir string, extraEnv []stri
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	shellenv.ConfigureShellCommand(cmd)
+	if err := run.Wrap(cmd); err != nil {
+		return nil, fmt.Errorf("git %s: %w", safeurl.RedactText(strings.Join(args, " ")), err)
+	}
 	// A fetch, commit, merge, pull or am starts git's auto-maintenance as it
 	// finishes, detached into a session of its own a moment later; the group
 	// is not ended until it has had the time to leave (see
@@ -123,9 +140,30 @@ func runInDirWithEnvAndInputRaw(ctx context.Context, dir string, extraEnv []stri
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			err = fmt.Errorf("%w (%v)", ctxErr, err)
 		}
+		// A launcher that did not start git is not git's exit status.
+		err = run.Refusal(cmd, err, stderr.String())
 		return nil, fmt.Errorf("git %s: %w: %s", safeurl.RedactText(strings.Join(args, " ")), err, safeurl.RedactText(strings.TrimSpace(stderr.String())))
 	}
 	return out, nil
+}
+
+// RefuseRemoteInWorktree refuses a git command that reaches a remote, for a
+// run's worktree. Git there has no login, so such a command runs in the gate
+// repository. The subcommand is the first word that is no option, after the
+// values of -c and -C.
+func RefuseRemoteInWorktree(args []string) error {
+	for i := 0; i < len(args); i++ {
+		switch arg := args[i]; {
+		case arg == "-c" || arg == "-C":
+			i++
+		case strings.HasPrefix(arg, "-"):
+		case arg == "fetch" || arg == "pull" || arg == "push" || arg == "ls-remote" || arg == "clone":
+			return fmt.Errorf("git %s reaches a remote and must run in the gate repository, not in a run's worktree", arg)
+		default:
+			return nil
+		}
+	}
+	return nil
 }
 
 // StablePatchID returns Git's stable patch identity for one file between two
@@ -514,19 +552,13 @@ func CurrentBranch(ctx context.Context, dir string) (string, error) {
 // (HEAD points at a commit rather than a branch ref). Uses `git symbolic-ref`
 // which fails cleanly when HEAD is not a symbolic ref.
 func IsDetachedHEAD(ctx context.Context, dir string) (bool, error) {
-	cmd := exec.CommandContext(ctx, "git", "symbolic-ref", "-q", "HEAD")
-	cmd.Dir = dir
-	winproc.Harden(cmd)
-	if err := cmd.Run(); err != nil {
-		if ee, ok := err.(*exec.ExitError); ok {
-			// Exit 1 means HEAD is not a symbolic ref — detached.
-			if ee.ExitCode() == 1 {
-				return true, nil
-			}
-		}
-		return false, fmt.Errorf("git symbolic-ref: %w", err)
+	_, err := Run(ctx, dir, "symbolic-ref", "-q", "HEAD")
+	// Exit 1 means HEAD is not a symbolic ref: detached.
+	var exit *exec.ExitError
+	if errors.As(err, &exit) && exit.ExitCode() == 1 {
+		return true, nil
 	}
-	return false, nil
+	return false, err
 }
 
 // DefaultBranch queries a remote to determine its default branch name.
@@ -866,17 +898,12 @@ func ExactRefTarget(ctx context.Context, dir, ref string) (string, bool, error) 
 // `git rev-parse --verify --quiet` so a missing ref is a clean (nil, false)
 // result rather than a loud error.
 func RefExists(ctx context.Context, dir, ref string) (bool, error) {
-	cmd := exec.CommandContext(ctx, "git", "-C", dir, "rev-parse", "--verify", "--quiet", ref+"^{commit}")
-	cmd.Env = nonInteractiveEnvForContext(ctx, dir)
-	winproc.Harden(cmd)
-	if err := cmd.Run(); err != nil {
-		var ee *exec.ExitError
-		if errors.As(err, &ee) && ee.ExitCode() == 1 {
-			return false, nil
-		}
-		return false, fmt.Errorf("git rev-parse %s: %w", ref, err)
+	_, err := Run(ctx, dir, "rev-parse", "--verify", "--quiet", ref+"^{commit}")
+	var exit *exec.ExitError
+	if errors.As(err, &exit) && exit.ExitCode() == 1 {
+		return false, nil
 	}
-	return true, nil
+	return err == nil, err
 }
 
 // ShowFile returns the content of path as stored at the given ref (e.g.

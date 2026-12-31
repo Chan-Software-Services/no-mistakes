@@ -17,6 +17,7 @@ import (
 	"github.com/kunchenguid/no-mistakes/internal/scm"
 	"github.com/kunchenguid/no-mistakes/internal/shellenv"
 	"github.com/kunchenguid/no-mistakes/internal/winproc"
+	"github.com/kunchenguid/no-mistakes/internal/worktrees"
 )
 
 func envValue(env []string, key string) (string, bool) {
@@ -224,15 +225,30 @@ func stepGitRunRawIn(sctx *pipeline.StepContext, dir string, args ...string) (st
 	if dir == sctx.GateDir && dir != "" {
 		argv = append([]string{"--git-dir=" + dir}, args...)
 	}
+	// Git in the worktree starts as a project command does. Git in the gate
+	// keeps its login.
+	var run launcher.Run
+	if sctx.WorkDir != "" && worktrees.Contains(sctx.WorkDir, dir) {
+		if sctx.GateDir != "" {
+			if err := git.RefuseRemoteInWorktree(args); err != nil {
+				return "", err
+			}
+		}
+		run = launcher.Run{Dir: sctx.WorkDir, Path: sctx.Config.CommandLauncher}
+	}
 	cmd := stepCmd(sctx, "git", argv...)
 	cmd.Dir = dir
 	cmd.Env = git.NonInteractiveEnvFrom(cmd.Env, dir)
+	if err := run.Wrap(cmd); err != nil {
+		return "", fmt.Errorf("git %s: %w", safeurl.RedactText(strings.Join(args, " ")), err)
+	}
 	out, err := cmd.Output()
 	if err != nil {
 		stderr := ""
 		if ee, ok := err.(*exec.ExitError); ok {
 			stderr = strings.TrimSpace(string(ee.Stderr))
 		}
+		err = run.Refusal(cmd, err, stderr)
 		return "", fmt.Errorf("git %s: %w: %s", safeurl.RedactText(strings.Join(args, " ")), err, safeurl.RedactText(stderr))
 	}
 	return string(out), nil

@@ -51,11 +51,8 @@ var listedStarts = []programStart{
 	{"gate/forklayout.go", "resolveForkParent"},
 	{"git/git.go", "FindGitRoot"},
 	{"git/git.go", "FindMainRepoRoot"},
-	{"git/git.go", "IsDetachedHEAD"},
-	{"git/git.go", "RefExists"},
 	{"git/git.go", "initBare"},
 	{"git/git.go", "runInDirWithEnvAndInputRaw"},
-	{"intent/paths.go", "gitOutput"},
 	{"scm/scm.go", "AuthConfigured"},
 	{"scm/scm.go", "lookupSSHHostname"},
 	// The daemon, its processes, containers and the machine's own tools.

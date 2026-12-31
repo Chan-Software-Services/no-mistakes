@@ -50,7 +50,7 @@ func TestLoadRecoveredConfig_BoundsFetchAndFailsClosed(t *testing.T) {
 	// disable_project_settings security boundary a trusted-config fetch failure
 	// must ABORT (not silently proceed as "not opted out"), so this now returns
 	// an error rather than a config with empty commands.
-	_, err := mgr.loadRecoveredConfig(context.Background(), &db.Run{ID: "run"}, &db.Repo{DefaultBranch: "main"}, workDir)
+	_, err := mgr.loadRecoveredConfig(context.Background(), loadGlobalConfig(t, p), &db.Run{ID: "run"}, &db.Repo{DefaultBranch: "main"}, workDir)
 	if err == nil {
 		t.Fatal("expected loadRecoveredConfig to abort on trusted-config fetch failure")
 	}
@@ -103,7 +103,7 @@ func TestTrustedConfigIsReadFromTheGate(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	cfg, err := NewRunManager(d, p, nil).loadRecoveredConfig(context.Background(), run, repo, workDir)
+	cfg, err := NewRunManager(d, p, nil).loadRecoveredConfig(context.Background(), loadGlobalConfig(t, p), run, repo, workDir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -245,4 +245,13 @@ func TestLoadTrustedRepoConfig_PinnedSHAReadsFreshDefaultBranch(t *testing.T) {
 	if trusted.Commands.Lint != "echo fresh-B" {
 		t.Fatalf("trusted lint = %q, want fresh-B (read at pinned SHA, not stale ref)", trusted.Commands.Lint)
 	}
+}
+
+func loadGlobalConfig(t *testing.T, p *paths.Paths) *config.GlobalConfig {
+	t.Helper()
+	cfg, err := config.LoadGlobal(p.ConfigFile())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cfg
 }

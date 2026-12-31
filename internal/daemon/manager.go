@@ -24,6 +24,7 @@ import (
 	"github.com/kunchenguid/no-mistakes/internal/gate"
 	"github.com/kunchenguid/no-mistakes/internal/git"
 	"github.com/kunchenguid/no-mistakes/internal/ipc"
+	"github.com/kunchenguid/no-mistakes/internal/launcher"
 	"github.com/kunchenguid/no-mistakes/internal/paths"
 	"github.com/kunchenguid/no-mistakes/internal/pipeline"
 	"github.com/kunchenguid/no-mistakes/internal/pipeline/steps"
@@ -152,6 +153,12 @@ func (m *RunManager) prepareRecoveredRun(ctx context.Context, run *db.Run) (*rec
 	if info, err := os.Stat(workDir); err != nil || !info.IsDir() {
 		return nil, fmt.Errorf("worktree is missing")
 	}
+	// The launcher is needed before the first git command in the worktree.
+	globalCfg, err := config.LoadGlobal(m.paths.ConfigFile())
+	if err != nil {
+		return nil, fmt.Errorf("load global config: %w", err)
+	}
+	ctx = launcher.WithRun(ctx, launcher.Run{Dir: workDir, Path: globalCfg.CommandLauncher})
 	headSHA, err := git.HeadSHA(ctx, workDir)
 	if err != nil || headSHA != run.HeadSHA {
 		return nil, fmt.Errorf("worktree head does not match run head")
@@ -165,7 +172,7 @@ func (m *RunManager) prepareRecoveredRun(ctx context.Context, run *db.Run) (*rec
 		return nil, fmt.Errorf("worktree does not belong to its gate repository")
 	}
 
-	cfg, err := m.loadRecoveredConfig(ctx, run, repo, workDir)
+	cfg, err := m.loadRecoveredConfig(ctx, globalCfg, run, repo, workDir)
 	if err != nil {
 		return nil, err
 	}
@@ -218,11 +225,7 @@ func validateRecoveredSessionProviders(database *db.DB, runID string, ag agent.A
 	return nil
 }
 
-func (m *RunManager) loadRecoveredConfig(ctx context.Context, run *db.Run, repo *db.Repo, workDir string) (*config.Config, error) {
-	globalCfg, err := config.LoadGlobal(m.paths.ConfigFile())
-	if err != nil {
-		return nil, fmt.Errorf("load global config: %w", err)
-	}
+func (m *RunManager) loadRecoveredConfig(ctx context.Context, globalCfg *config.GlobalConfig, run *db.Run, repo *db.Repo, workDir string) (*config.Config, error) {
 	repoCfg, err := config.LoadRepo(workDir)
 	if err != nil {
 		return nil, fmt.Errorf("load repo config: %w", err)
@@ -1537,6 +1540,7 @@ func (m *RunManager) startRunWithIntentSourceLocked(ctx context.Context, repo *d
 		trackStartFailure("record_worktree_placement")
 		return "", fmt.Errorf("record worktree placement: %w", err)
 	}
+	ctx = launcher.WithRun(ctx, launcher.Run{Dir: wtDir, Path: globalCfg.CommandLauncher})
 	if err := git.WorktreeAdd(ctx, gateDir, wtDir, headSHA); err != nil {
 		m.db.UpdateRunError(run.ID, fmt.Sprintf("create worktree: %s", err))
 		trackStartFailure("create_worktree")
@@ -1753,7 +1757,7 @@ func (m *RunManager) startRunWithIntentSourceLocked(ctx context.Context, repo *d
 				}
 				addRunPerformanceSummary(m.db, run.ID, fields)
 				telemetry.Track("run", fields)
-				verifiedHead, verified := preserveRunHead(m.db, wtDir, run)
+				verifiedHead, verified := preserveRunHead(m.db, gateDir, wtDir, run)
 				var dbErr error
 				if verified {
 					dbErr = m.db.UpdateRunErrorStatusWithVerifiedHead(run.ID, errMsg, types.RunFailed, verifiedHead)

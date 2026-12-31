@@ -25,6 +25,7 @@ import (
 	"github.com/kunchenguid/no-mistakes/internal/gatecontext"
 	"github.com/kunchenguid/no-mistakes/internal/git"
 	"github.com/kunchenguid/no-mistakes/internal/ipc"
+	"github.com/kunchenguid/no-mistakes/internal/launcher"
 	"github.com/kunchenguid/no-mistakes/internal/logstore"
 	"github.com/kunchenguid/no-mistakes/internal/paths"
 	"github.com/kunchenguid/no-mistakes/internal/pipeline"
@@ -261,6 +262,11 @@ func runWithOptionsLocked(p *paths.Paths, d *db.DB, globalCfg *config.GlobalConf
 		}
 	}()
 	slog.Info("daemon process launched", "pid", pidRecord.PID)
+
+	// Recovery and the runs after it call git in run worktrees with contexts
+	// that carry no run.
+	launcher.SetResolver(runWorktreeResolver(p, d))
+	defer launcher.SetResolver(nil)
 
 	// Recovery remains exclusive and completes before IPC is bound.
 	recoverOnStartup(d, p, mgr, layout)
@@ -509,23 +515,26 @@ func preserveStaleRunHeads(d *db.DB, p *paths.Paths, excluded map[string]struct{
 		if _, err := os.Stat(workDir); err != nil {
 			continue
 		}
-		preserveRunHead(d, workDir, run)
+		preserveRunHead(d, p.RepoDir(wt.RepoID), workDir, run)
 	}
 }
 
-func preserveRunHead(d *db.DB, workDir string, run *db.Run) (string, bool) {
+// preserveRunHead records the head of a run's worktree and anchors it in the gate
+// if it was not pushed. It works from the gate, so that the head of a run whose
+// launcher is gone is not lost with its worktree.
+func preserveRunHead(d *db.DB, gateDir, workDir string, run *db.Run) (string, bool) {
 	if d == nil || run == nil || strings.TrimSpace(workDir) == "" {
 		return "", false
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	head, err := git.HeadSHA(ctx, workDir)
+	head, repoDir, err := git.RunHead(ctx, gateDir, workDir)
 	if err != nil {
 		slog.Warn("failed to read managed worktree head before terminalization", "run", run.ID, "error", err)
 		return "", false
 	}
 	recorded := strings.TrimSpace(run.HeadSHA)
-	if recorded == "" || head != recorded && !isGitAncestor(ctx, workDir, recorded, head) {
+	if recorded == "" || head != recorded && !isGitAncestor(ctx, repoDir, recorded, head) {
 		slog.Warn("managed worktree head is not a verified descendant before terminalization", "run", run.ID, "recorded", recorded, "observed", head)
 		return "", false
 	}
@@ -536,7 +545,7 @@ func preserveRunHead(d *db.DB, workDir string, run *db.Run) (string, bool) {
 		published = *run.SubmittedHeadSHA
 	}
 	if head != published {
-		if err := custody.PreserveRecoveryHead(ctx, workDir, run.ID, head); err != nil {
+		if err := custody.PreserveRecoveryHead(ctx, repoDir, run.ID, head); err != nil {
 			slog.Warn("failed to anchor managed worktree head before terminalization", "run", run.ID, "head", head, "error", err)
 			return "", false
 		}

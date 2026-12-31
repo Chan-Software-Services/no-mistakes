@@ -1,6 +1,6 @@
 ---
 name: gate-worktree-git-safety
-description: Use when changing recursive gate containment, run worktree placement, bare-gate Git calls, GitHub PR targeting, or post-receive hooks.
+description: Use when changing recursive gate containment, run worktree placement, Git in a run's worktree, bare-gate Git calls, GitHub PR targeting, or post-receive hooks.
 user-invocable: false
 metadata:
   internal: true
@@ -49,6 +49,21 @@ metadata:
 - The reproduction loop is `TestWorktreeRemoveStressAgainstConcurrentPushes`: adds overlap pushes, removals and each other, and every failure fails it, counted by what the named worktree was doing at the time; it is skipped unless `NM_WORKTREE_REMOVE_STRESS` names a duration, `NM_WORKTREE_REMOVE_STRESS_GIT_ADD` and `NM_WORKTREE_REMOVE_STRESS_GIT_REMOVE` swap in git's own add and removal to see it fail, and its header owns the settings.
   The prune window lies between two system calls inside git's own add, so it has no deterministic test: `TestWorktreeAddListsTheWorktreeOnlyOnceItIsComplete` proves the property that closes it (the entry is locked and unlisted from its first appearance, and survives a prune mid-checkout), and the loop proves the failure.
   Regressions: `TestWorktreeAddListsTheWorktreeOnlyOnceItIsComplete`, `TestWorktreeAddChecksOutADetachedWorktree`, `TestWorktreeAddCopiesTheWorktreeConfigWithoutCoreBare`, `TestWorktreeAddRefusesAPathThatAlreadyHoldsFiles`, `TestWorktreeAddUndoesAFailedCreation`, `TestWorktreeAddUndoesACreationCancelledDuringItsCheckout`, `TestWorktreeAddSurvivesAPruneDeletingTheEmptyWorktreesDirectory`, `TestWorktreeAddTakesTheNextNameWhenItsEntryNameIsTaken`, `TestWorktreeAddSanitizesTheEntryName`, `TestWorktreeAddOnAReftableGate`, `TestWorktreeRemoveTakesADeadReftableCreation`, `TestConcurrentRunsShareAReftableGate`, `TestWorktreeRemoveKeepsWhatAReaderAlreadyListingTheWorktreeStillReads`, `TestWorktreeRemoveLeftoverSurvivesGitsOwnPruning`, `TestWorktreeRemoveUnlistsBeforeItDeletesAnything`, `TestWorktreeRemoveSweepsLeftoverAdminEntriesOnlyAfterTheGracePeriod`, `TestWorktreeRemoveRefusesADirectoryThatIsNotThisRepositorysWorktree`, `TestWorktreeRemoveRemovesALockedWorktree`, `TestWorktreeRemoveRefusesAnAdminEntryThatPointsAtAnotherWorktree`, `TestWorktreeRemoveRemovesAWorktreeLinkedWithRelativePaths`, `TestWorktreeRemoveRemovesAWorktreeWhoseCreationDied`, `TestWorktreeRemoveSweepsADeadCreationOnlyAfterItsGracePeriod`.
+
+**Git in a Run's Worktree (`command_launcher`)**
+
+- Every git command of a gate run in the run's worktree, or below it, starts through the configured launcher (`internal/launcher`), and git in the gate or in a user's checkout does not.
+  `git.Run` and the other functions of `internal/git` do it in `runInDirWithEnvAndInputRaw`, and the steps in `stepGitRunRawIn`, which asks only about `sctx.WorkDir` and below.
+  A new git start is one of these two, never an `exec` of its own; `InitBare` and the lookups of the user's checkout keep theirs, and `TestOnlyListedFunctionsStartPrograms` lists them.
+- The context carries the run (`launcher.WithRun`) from three places: `RunManager.startRunWithIntentSourceLocked` before `git.WorktreeAdd`, `prepareRecoveredRun`, and `Executor.runContext`.
+  Git with a context that carries none, such as `StepDiff` or the startup cleanup, gets the run from `runWorktreeResolver` (`internal/daemon/worktree_launcher.go`), which the daemon sets before `recoverOnStartup`.
+  It loads the global config, and when that fails git does not start in the worktree: the cleanup keeps the worktree and `StepDiff` returns the error.
+- A launcher that did not start git is a `*launcher.RefusedError`, never an `*exec.ExitError`, so it is not read as git's answer.
+- Git that reaches a remote runs in the gate (`stepGateGitRun` in the steps).
+  `git.RefuseRemoteInWorktree` refuses it in a run's worktree, with no launcher set too.
+- A run's last head is read and kept in the gate (`git.WorktreeHead`, and `git.RunHead`, which reads in the directory only where it is no linked worktree of the gate), so keeping it does not depend on the launcher.
+  `preserveRunHead`, and the executor's `reconcileTerminalRunHead` and `preserveUnpublishedTerminalHead`, use it.
+- Regressions: `TestWorktreeGitStartsThroughTheLauncher`, `TestWorktreeGitWorksWithTheSevenVariables`, `TestWorktreeGitRefusalIsNotAnExitStatusAnswer`, `TestRemoteGitIsRefusedInARunWorktree`, `TestRefuseRemoteInWorktreeReadsTheSubcommand`, `TestWorktreeHead`; in `internal/pipeline/steps`, `TestStepGitStartsThroughTheLauncherOnlyInTheWorktree`, `TestStepGitRefusesRemoteGitInTheWorktreeOfAGatedRun`, `TestStepGitLauncherRefusalIsNotAnExitStatusAnswer`; in `internal/daemon`, `TestWorktreeGitWithABareContextUsesTheLauncher`, `TestRunStartAndStepGitStartThroughTheLauncher`, `TestRecoveredRunGitStartsThroughTheLauncher`, `TestStepDiffGitStartsThroughTheLauncher`, `TestDaemonResolvesTheLauncherBeforeRecovery`, `TestCleanupKeepsInterruptedCIWorktreeWhenTheGlobalConfigCannotBeRead`, `TestTheLastHeadIsKeptWithoutTheLauncher`.
 
 **Gate Ref Format (`internal/git/ref_format.go`)**
 
