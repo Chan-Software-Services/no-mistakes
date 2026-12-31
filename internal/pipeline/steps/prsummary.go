@@ -1,12 +1,13 @@
 package steps
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"html"
+	"io"
 	"net/url"
-	"os"
 	"path"
 	"path/filepath"
 	"regexp"
@@ -18,6 +19,7 @@ import (
 	"github.com/kunchenguid/no-mistakes/internal/db"
 	"github.com/kunchenguid/no-mistakes/internal/evidence"
 	"github.com/kunchenguid/no-mistakes/internal/git"
+	"github.com/kunchenguid/no-mistakes/internal/nofollow"
 	"github.com/kunchenguid/no-mistakes/internal/scm"
 	"github.com/kunchenguid/no-mistakes/internal/types"
 )
@@ -800,11 +802,11 @@ func embeddedArtifactText(artifact types.TestArtifact, opts testingSummaryOption
 	if state == nil || state.remainingEmbeddedBytes <= 0 {
 		return "", false
 	}
-	fsPath := artifactFilesystemPath(artifact.Path, opts)
-	if fsPath == "" {
+	name := artifactEvidenceName(artifact.Path, opts)
+	if name == "" {
 		return "", false
 	}
-	text, err := readEmbeddedArtifactText(fsPath)
+	text, err := readEmbeddedArtifactText(opts.evidenceRoot, name)
 	if err != nil {
 		return "", false
 	}
@@ -819,7 +821,10 @@ func embeddedArtifactText(artifact types.TestArtifact, opts testingSummaryOption
 	return text, true
 }
 
-func artifactFilesystemPath(p string, opts testingSummaryOptions) string {
+// artifactEvidenceName is the name, inside the run's evidence directory, of
+// the file the artifact path p resolves to, or "" for a path outside it or in
+// the Test step's scratch directory.
+func artifactEvidenceName(p string, opts testingSummaryOptions) string {
 	if p == "" {
 		return ""
 	}
@@ -829,10 +834,11 @@ func artifactFilesystemPath(p string, opts testingSummaryOptions) string {
 	if opts.evidenceRoot == "" {
 		return ""
 	}
-	if _, ok := artifactPathRelativeToRoot(p, opts.evidenceRoot); !ok || isTestScratchPath(p, opts) {
+	name, ok := artifactPathRelativeToRoot(p, opts.evidenceRoot)
+	if !ok || isTestScratchPath(p, opts) {
 		return ""
 	}
-	return p
+	return name
 }
 
 // isTestScratchPath reports whether p is inside the Test step's scratch
@@ -854,42 +860,39 @@ func isTestScratchPath(p string, opts testingSummaryOptions) bool {
 // evidence branch, so the same rule decides both: a file no larger than
 // evidence.MaxFileBytes that evidence.IsPublishableText accepts, which reads
 // the whole file, not only the part shown.
-func readEmbeddedArtifactText(fsPath string) (string, error) {
-	info, err := os.Stat(fsPath)
-	if err != nil || info.IsDir() {
+func readEmbeddedArtifactText(evidenceDir, name string) (string, error) {
+	dir, err := nofollow.Open(evidenceDir)
+	if err != nil {
 		return "", err
 	}
+	defer dir.Close()
+	file, info, err := nofollow.OpenFile(dir, name)
+	if err != nil {
+		return "", err
+	}
+	defer file.Close()
 	// The size bound comes first, so a file too large for the evidence branch
 	// is not scanned for the PR body either.
 	if info.Size() > evidence.MaxFileBytes {
 		return "", nil
 	}
-	file, err := os.Open(fsPath)
+	// One read, so that the bytes judged are the bytes shown.
+	data, err := io.ReadAll(io.LimitReader(file, evidence.MaxFileBytes+1))
 	if err != nil {
 		return "", err
 	}
-	defer file.Close()
-	if !evidence.IsPublishableText(filepath.Base(fsPath), file) {
+	if int64(len(data)) > evidence.MaxFileBytes || !evidence.IsPublishableText(filepath.Base(name), bytes.NewReader(data)) {
 		return "", nil
 	}
-	if info.Size() <= int64(maxEmbeddedArtifactBytes) {
-		data, err := os.ReadFile(fsPath)
-		return string(data), err
+	if len(data) <= maxEmbeddedArtifactBytes {
+		return string(data), nil
 	}
 
 	headSize := maxEmbeddedArtifactBytes / 2
 	tailSize := maxEmbeddedArtifactBytes - headSize
-	head := make([]byte, headSize)
-	if _, err := file.ReadAt(head, 0); err != nil {
-		return "", err
-	}
-	tail := make([]byte, tailSize)
-	if _, err := file.ReadAt(tail, info.Size()-int64(tailSize)); err != nil {
-		return "", err
-	}
-	head = trimUTF8End(head)
-	tail = trimUTF8Start(tail)
-	omitted := info.Size() - int64(len(head)+len(tail))
+	head := trimUTF8End(data[:headSize])
+	tail := trimUTF8Start(data[len(data)-tailSize:])
+	omitted := len(data) - len(head) - len(tail)
 	return string(head) + fmt.Sprintf("\n\n... [%d bytes truncated] ...\n\n", omitted) + string(tail), nil
 }
 

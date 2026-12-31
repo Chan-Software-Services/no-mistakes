@@ -149,13 +149,15 @@ func RunHead(ctx context.Context, gateDir, wtPath string) (head, repoDir string,
 // the linked worktree at wtPath, read from the worktree's own .git file, and
 // fails unless it is an entry of repoDir's worktrees directory.
 func worktreeAdminDir(ctx context.Context, repoDir, wtPath string) (string, error) {
-	data, err := os.ReadFile(filepath.Join(wtPath, ".git"))
+	// No error here quotes what the file holds.
+	gitFile := filepath.Join(wtPath, ".git")
+	data, err := nofollow.ReadFile(gitFile)
 	if err != nil {
 		return "", fmt.Errorf("%s: %w: %v", wtPath, ErrNotLinkedWorktree, err)
 	}
 	pointer, ok := strings.CutPrefix(strings.TrimSpace(string(data)), "gitdir:")
 	if !ok {
-		return "", fmt.Errorf("%s: %w: its .git file names no gitdir", wtPath, ErrNotLinkedWorktree)
+		return "", fmt.Errorf("%s: %w: %s names no gitdir", wtPath, ErrNotLinkedWorktree, gitFile)
 	}
 	adminDir := strings.TrimSpace(pointer)
 	if !filepath.IsAbs(adminDir) {
@@ -163,7 +165,7 @@ func worktreeAdminDir(ctx context.Context, repoDir, wtPath string) (string, erro
 	}
 	adminDir, err = filepath.EvalSymlinks(adminDir)
 	if err != nil {
-		return "", fmt.Errorf("%s: %w: resolve admin directory: %v", wtPath, ErrNotLinkedWorktree, err)
+		return "", fmt.Errorf("%s: %w: resolve the gitdir %s names: %w", wtPath, ErrNotLinkedWorktree, gitFile, withoutPath(err))
 	}
 
 	commonDir, err := Run(ctx, repoDir, "rev-parse", "--path-format=absolute", "--git-common-dir")
@@ -175,12 +177,22 @@ func worktreeAdminDir(ctx context.Context, repoDir, wtPath string) (string, erro
 		return "", fmt.Errorf("%s: %w %s: %v", wtPath, ErrNotLinkedWorktree, repoDir, err)
 	}
 	if filepath.Dir(adminDir) != worktreesDir {
-		return "", fmt.Errorf("%s: %w %s: its admin directory is %s", wtPath, ErrNotLinkedWorktree, repoDir, adminDir)
+		return "", fmt.Errorf("%s: %w %s: %s names a gitdir that is not one of its admin directories", wtPath, ErrNotLinkedWorktree, repoDir, gitFile)
 	}
 	if err := adminEntryIsFor(adminDir, wtPath); err != nil {
 		return "", fmt.Errorf("%s: %w %s: admin directory %s: %v", wtPath, ErrNotLinkedWorktree, repoDir, adminDir, err)
 	}
 	return adminDir, nil
+}
+
+// withoutPath is err without the path it is about, for a path that was read from
+// a file.
+func withoutPath(err error) error {
+	var pathErr *fs.PathError
+	if errors.As(err, &pathErr) {
+		return pathErr.Err
+	}
+	return err
 }
 
 // adminEntryIsFor checks that the admin entry adminDir is the one of the
@@ -193,14 +205,14 @@ func worktreeAdminDir(ctx context.Context, repoDir, wtPath string) (string, erro
 // gitdir.pending file naming wtPath's .git file, which a WorktreeAdd of wtPath
 // that died before listing the worktree left.
 func adminEntryIsFor(adminDir, wtPath string) error {
-	data, err := os.ReadFile(filepath.Join(adminDir, worktreeAdminGitdir))
+	data, err := nofollow.ReadFile(filepath.Join(adminDir, worktreeAdminGitdir))
 	if os.IsNotExist(err) {
-		reason, err := os.ReadFile(filepath.Join(adminDir, worktreeAdminLocked))
+		reason, err := nofollow.ReadFile(filepath.Join(adminDir, worktreeAdminLocked))
 		switch {
 		case err == nil && string(reason) == removedWorktreeLockReason:
 			return nil
 		case err == nil && string(reason) == creatingWorktreeLockReason:
-			pending, err := os.ReadFile(filepath.Join(adminDir, worktreeAdminGitdirPending))
+			pending, err := nofollow.ReadFile(filepath.Join(adminDir, worktreeAdminGitdirPending))
 			if err != nil {
 				return fmt.Errorf("it is a creation that died, and its %s: %v", worktreeAdminGitdirPending, err)
 			}
@@ -223,14 +235,14 @@ func gitdirFileNames(adminDir, name string, data []byte, wtPath string) error {
 	}
 	backDir, err := filepath.EvalSymlinks(filepath.Dir(back))
 	if err != nil {
-		return fmt.Errorf("resolve its %s file's %s: %v", name, back, err)
+		return fmt.Errorf("resolve the path in %s: %w", filepath.Join(adminDir, name), withoutPath(err))
 	}
 	wtDir, err := filepath.EvalSymlinks(wtPath)
 	if err != nil {
 		return err
 	}
 	if filepath.Base(back) != ".git" || backDir != wtDir {
-		return fmt.Errorf("its %s file names %s", name, back)
+		return fmt.Errorf("%s does not name this worktree", filepath.Join(adminDir, name))
 	}
 	return nil
 }
@@ -331,7 +343,7 @@ func sweepableAdminLock(lock string, now time.Time) bool {
 	if err != nil {
 		return false
 	}
-	reason, err := os.ReadFile(lock)
+	reason, err := nofollow.ReadFile(lock)
 	if err != nil {
 		return false
 	}

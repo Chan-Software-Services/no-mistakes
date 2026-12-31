@@ -227,7 +227,7 @@ func validateRecoveredSessionProviders(database *db.DB, runID string, ag agent.A
 }
 
 func (m *RunManager) loadRecoveredConfig(ctx context.Context, globalCfg *config.GlobalConfig, run *db.Run, repo *db.Repo, workDir string) (*config.Config, error) {
-	repoCfg, err := config.LoadRepo(workDir)
+	repoCfg, err := config.LoadRepoInWorktree(workDir)
 	if err != nil {
 		return nil, fmt.Errorf("load repo config: %w", err)
 	}
@@ -1607,7 +1607,7 @@ func (m *RunManager) startRunWithIntentSourceLocked(ctx context.Context, repo *d
 		}
 	}
 
-	repoCfg, err := config.LoadRepo(wtDir)
+	repoCfg, err := config.LoadRepoInWorktree(wtDir)
 	if err != nil {
 		m.db.UpdateRunError(run.ID, fmt.Sprintf("load config: %s", err))
 		trackStartFailure("load_repo_config")

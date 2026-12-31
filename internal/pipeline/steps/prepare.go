@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -179,7 +180,7 @@ func snapshotPreparationState(ctx context.Context, workDir, gateDir string) (pre
 		return preparationSnapshot{}, fmt.Errorf("create preparation snapshot: %w", err)
 	}
 	snapshot := preparationSnapshot{dir: dir}
-	if err := snapshot.captureRepository(ctx, workDir, "root"); err != nil {
+	if err := snapshot.captureRepository(ctx, workDir, workDir, "root"); err != nil {
 		snapshot.remove()
 		return preparationSnapshot{}, err
 	}
@@ -193,7 +194,7 @@ func snapshotPreparationState(ctx context.Context, workDir, gateDir string) (pre
 		if !submodule.initialized {
 			continue
 		}
-		if err := snapshot.captureRepository(ctx, filepath.Join(submodule.parentWorkDir, submodule.path), fmt.Sprintf("submodule-%d", i)); err != nil {
+		if err := snapshot.captureRepository(ctx, workDir, filepath.Join(submodule.parentWorkDir, submodule.path), fmt.Sprintf("submodule-%d", i)); err != nil {
 			snapshot.remove()
 			return preparationSnapshot{}, err
 		}
@@ -241,7 +242,7 @@ func preparationSubmodules(ctx context.Context, workDir string) ([]preparationSu
 	var submodules []preparationSubmodule
 	var collect func(string) error
 	collect = func(parentWorkDir string) error {
-		registered, err := registeredSubmodulePaths(ctx, parentWorkDir)
+		registered, err := registeredSubmodulePaths(ctx, workDir, parentWorkDir)
 		if err != nil {
 			return err
 		}
@@ -292,16 +293,29 @@ func deinitializePreparationSubmodules(ctx context.Context, submodules []prepara
 	return nil
 }
 
-func registeredSubmodulePaths(ctx context.Context, workDir string) ([]string, error) {
-	out, err := git.RunRaw(ctx, workDir, "config", "--null", "--file", ".gitmodules", "--get-regexp", `^submodule\..*\.path$`)
+func registeredSubmodulePaths(ctx context.Context, worktree, workDir string) ([]string, error) {
+	// .gitmodules is read here and handed to git, so that what git lists is
+	// what was read from inside the worktree.
+	rel, err := filepath.Rel(worktree, filepath.Join(workDir, ".gitmodules"))
+	if err != nil {
+		return nil, fmt.Errorf("list registered submodules: %w", err)
+	}
+	modules, err := nofollow.ReadInside(worktree, rel)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read %s: %w", filepath.Join(workDir, ".gitmodules"), err)
+	}
+	out, err := git.RunWithInput(ctx, workDir, string(modules), "config", "--null", "--file", "-", "--get-regexp", `^submodule\..*\.path$`)
 	if err != nil {
 		if strings.Contains(err.Error(), "exit status 1") {
 			return nil, nil
 		}
-		return nil, fmt.Errorf("list registered submodules: %w", err)
+		return nil, fmt.Errorf("list registered submodules in %s: %w", filepath.Join(workDir, ".gitmodules"), err)
 	}
 	var paths []string
-	for _, entry := range strings.Split(strings.TrimSuffix(string(out), "\x00"), "\x00") {
+	for _, entry := range strings.Split(strings.TrimSuffix(out, "\x00"), "\x00") {
 		_, path, ok := strings.Cut(entry, "\n")
 		if !ok {
 			return nil, fmt.Errorf("invalid registered submodule entry %q", entry)
@@ -323,7 +337,7 @@ func preparationRelativePath(path string) (string, error) {
 	return path, nil
 }
 
-func (s *preparationSnapshot) captureRepository(ctx context.Context, workDir, name string) error {
+func (s *preparationSnapshot) captureRepository(ctx context.Context, runDir, workDir, name string) error {
 	head, err := git.HeadSHA(ctx, workDir)
 	if err != nil {
 		return fmt.Errorf("resolve %s head before preparation: %w", name, err)
@@ -338,16 +352,9 @@ func (s *preparationSnapshot) captureRepository(ctx context.Context, workDir, na
 	if err != nil {
 		return fmt.Errorf("resolve %s index: %w", name, err)
 	}
-	indexInfo, err := os.Stat(indexPath)
-	if err != nil {
-		return fmt.Errorf("read %s index: %w", name, err)
-	}
-	indexDir, err := os.Stat(filepath.Dir(indexPath))
-	if err != nil {
-		return fmt.Errorf("read %s index directory: %w", name, err)
-	}
 	indexSnapshot := filepath.Join(dir, "index")
-	if err := copyFile(filesystem{}, indexPath, indexSnapshot, indexInfo.Mode().Perm()); err != nil {
+	indexDir, err := savePreparationIndex(indexPath, indexSnapshot)
+	if err != nil {
 		return fmt.Errorf("snapshot %s index: %w", name, err)
 	}
 	for _, patch := range []struct {
@@ -371,20 +378,8 @@ func (s *preparationSnapshot) captureRepository(ctx context.Context, workDir, na
 		return fmt.Errorf("list %s untracked files: %w", name, err)
 	}
 	directories := make(map[string]os.FileMode)
-	for _, path := range untracked {
-		path, err = preparationRelativePath(path)
-		if err != nil {
-			return fmt.Errorf("invalid untracked path: %w", err)
-		}
-		if err := os.MkdirAll(filepath.Dir(filepath.Join(untrackedDir, path)), 0o700); err != nil {
-			return fmt.Errorf("create snapshot parent for %s: %w", path, err)
-		}
-		if err := copyPath(filesystem{}, filepath.Join(workDir, path), filepath.Join(untrackedDir, path)); err != nil {
-			return fmt.Errorf("snapshot untracked %s: %w", path, err)
-		}
-		if err := captureUntrackedDirectoryAncestors(workDir, filepath.Dir(path), directories); err != nil {
-			return err
-		}
+	if err := savePreparationUntracked(runDir, workDir, untrackedDir, untracked, directories); err != nil {
+		return err
 	}
 	if err := captureEmptyUntrackedDirectories(ctx, workDir, directories); err != nil {
 		return fmt.Errorf("snapshot empty untracked directories: %w", err)
@@ -396,6 +391,60 @@ func (s *preparationSnapshot) captureRepository(ctx context.Context, workDir, na
 	s.repositories = append(s.repositories, preparationRepositorySnapshot{
 		workDir: workDir, head: head, indexPath: indexPath, indexDir: indexDir, indexSnapshot: indexSnapshot, stagedPatch: stagedPatch, unstagedPatch: unstagedPatch, untrackedDir: untrackedDir, directories: directorySnapshots,
 	})
+	return nil
+}
+
+// savePreparationIndex copies the index at indexPath to snapshot, and returns
+// the directory the index was read from. It refuses a link at the index.
+func savePreparationIndex(indexPath, snapshot string) (os.FileInfo, error) {
+	dir, err := nofollow.Open(filepath.Dir(indexPath))
+	if err != nil {
+		return nil, err
+	}
+	defer dir.Close()
+	indexDir, err := dir.Stat(".")
+	if err != nil {
+		return nil, err
+	}
+	index, info, err := nofollow.OpenFile(dir, filepath.Base(indexPath))
+	if err != nil {
+		return nil, err
+	}
+	defer index.Close()
+	if err := copyOpenFile(filesystem{}, index, snapshot, info.Mode().Perm()); err != nil {
+		return nil, err
+	}
+	return indexDir, nil
+}
+
+// savePreparationUntracked copies the untracked paths of the repository at
+// workDir, the run's worktree at runDir or a submodule of it, to untrackedDir.
+// It reads them inside that worktree, and refuses a path that leads out of it.
+func savePreparationUntracked(runDir, workDir, untrackedDir string, paths []string, directories map[string]os.FileMode) error {
+	worktree, err := nofollow.Open(runDir)
+	if err != nil {
+		return fmt.Errorf("open worktree for snapshot: %w", err)
+	}
+	defer worktree.Close()
+	base, err := filepath.Rel(runDir, workDir)
+	if err != nil {
+		return fmt.Errorf("locate %s in the worktree: %w", workDir, err)
+	}
+	for _, path := range paths {
+		path, err := preparationRelativePath(path)
+		if err != nil {
+			return fmt.Errorf("invalid untracked path: %w", err)
+		}
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(untrackedDir, path)), 0o700); err != nil {
+			return fmt.Errorf("create snapshot parent for %s: %w", path, err)
+		}
+		if err := copyPath(filesystem{}, worktree, filepath.Join(base, path), filepath.Join(untrackedDir, path)); err != nil {
+			return fmt.Errorf("snapshot untracked %s: %w", path, err)
+		}
+		if err := captureUntrackedDirectoryAncestors(workDir, filepath.Dir(path), directories); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -518,7 +567,7 @@ func (s preparationSnapshot) restore(ctx context.Context) error {
 		}
 		if err == nil {
 			for _, entry := range entries {
-				if err := copyPath(worktree, filepath.Join(repository.untrackedDir, entry.Name()), filepath.Join(base, entry.Name())); err != nil {
+				if err := copyPath(worktree, filesystem{}, filepath.Join(repository.untrackedDir, entry.Name()), filepath.Join(base, entry.Name())); err != nil {
 					return fmt.Errorf("restore untracked %s: %w", entry.Name(), err)
 				}
 			}
@@ -562,7 +611,7 @@ func restorePreparationIndex(repository preparationRepositorySnapshot) error {
 	temporary := "index-restore-" + rand.Text()
 	// Gone already once the rename has happened.
 	defer func() { _ = dir.Remove(temporary) }()
-	if err := copyFile(dir, repository.indexSnapshot, temporary, info.Mode().Perm()); err != nil {
+	if err := copyFile(dir, filesystem{}, repository.indexSnapshot, temporary, info.Mode().Perm()); err != nil {
 		return err
 	}
 	return dir.Rename(temporary, filepath.Base(repository.indexPath))

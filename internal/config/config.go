@@ -18,6 +18,7 @@ import (
 
 	"github.com/kunchenguid/no-mistakes/internal/agentcfg"
 	"github.com/kunchenguid/no-mistakes/internal/evidence"
+	"github.com/kunchenguid/no-mistakes/internal/nofollow"
 	"github.com/kunchenguid/no-mistakes/internal/types"
 	"github.com/kunchenguid/no-mistakes/internal/winproc"
 	"github.com/kunchenguid/no-mistakes/internal/worktrees"
@@ -2556,6 +2557,19 @@ func LoadRepo(dir string) (*RepoConfig, error) {
 		return nil, fmt.Errorf("read repo config: %w", err)
 	}
 
+	return parseRepoConfig(data)
+}
+
+// LoadRepoInWorktree is LoadRepo for a run's worktree. It takes no content from
+// outside the worktree: a .no-mistakes.yaml that leads outside it is an error.
+func LoadRepoInWorktree(worktree string) (*RepoConfig, error) {
+	data, err := nofollow.ReadInside(worktree, ".no-mistakes.yaml")
+	if errors.Is(err, fs.ErrNotExist) {
+		return &RepoConfig{}, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read repo config: %w", err)
+	}
 	return parseRepoConfig(data)
 }
 

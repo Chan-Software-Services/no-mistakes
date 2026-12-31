@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -1779,5 +1780,60 @@ func TestOwnedGateAcceptsARelativeRootSpelling(t *testing.T) {
 	foreign := filepath.Join(t.TempDir(), "repos", repoID+".git")
 	if _, err := ownedGateRepoID(p, foreign); err == nil {
 		t.Fatal("a gate under another root must still be refused")
+	}
+}
+
+// A branch whose .no-mistakes.yaml leads outside the run's worktree fails its
+// run, with an error that says nothing of what is there.
+func TestRunFailsOnARepoConfigLinkedOutsideTheWorktree(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("needs symbolic links")
+	}
+	step := &mockPassStep{name: types.StepReview}
+	p, d := startTestDaemonWithSteps(t, func() []pipeline.Step {
+		return []pipeline.Step{step}
+	})
+	repo, _ := setupTestGitRepo(t, p, d, "linked-config-repo")
+	kept := filepath.Join(t.TempDir(), "kept")
+	if err := os.WriteFile(kept, []byte("OUTSIDE_KEY: 1\nOUTSIDE_KEY: 2\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitCmd(t, repo.WorkingPath, "checkout", "-b", "feature")
+	config := filepath.Join(repo.WorkingPath, ".no-mistakes.yaml")
+	if err := os.Remove(config); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(kept, config); err != nil {
+		t.Fatal(err)
+	}
+	gitCmd(t, repo.WorkingPath, "commit", "-am", "linked config")
+	gitCmd(t, repo.WorkingPath, "push", "gate", "feature")
+	headSHA := gitOutput(t, repo.WorkingPath, "rev-parse", "HEAD")
+
+	client, err := ipc.Dial(p.Socket())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	var result ipc.PushReceivedResult
+	err = client.Call(ipc.MethodPushReceived, &ipc.PushReceivedParams{
+		Gate: p.RepoDir("linked-config-repo"),
+		Ref:  "refs/heads/feature",
+		Old:  "0000000000000000000000000000000000000000",
+		New:  headSHA,
+	}, &result)
+	if err == nil {
+		waitForRunTerminalState(t, d, result.RunID)
+	}
+	runs, getErr := d.GetRunsByRepo("linked-config-repo")
+	if getErr != nil {
+		t.Fatal(getErr)
+	}
+	if len(runs) != 1 || runs[0].Status != types.RunFailed || runs[0].Error == nil {
+		t.Fatalf("push: err=%v, runs = %+v, want one failed row", err, runs)
+	}
+	got := *runs[0].Error
+	if !strings.Contains(got, ".no-mistakes.yaml") || strings.Contains(got, "OUTSIDE_KEY") {
+		t.Fatalf("run error = %q, want the path and no content", got)
 	}
 }

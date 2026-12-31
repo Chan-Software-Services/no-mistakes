@@ -176,7 +176,7 @@ With [`command_launcher`](/no-mistakes/reference/global-config/#command_launcher
 ## Changes that need no setting
 
 No setting turns these off.
-Points 1 to 3 and 5 hold wherever a gate keeps its refs as reftable, 4, 8, 9 and 11 come with converting a gate that had them as files, and 6, 7, 10 and 12 to 15 hold on every gate.
+Points 1 to 3 and 5 hold wherever a gate keeps its refs as reftable, 4, 8, 9 and 11 come with converting a gate that had them as files, and 6, 7, 10 and 12 to 16 hold on every gate.
 
 1. A program that opens the repository by itself or by a library, instead of running `git`, works only if it knows reftable, whether it is a project's own tool, a real agent in a run's worktree, or a client that fetches from the gate or pushes to it by its path.
 2. A Git older than 2.45 cannot read a reftable gate and stops with an error about the repository extension `refstorage`, which can meet a client whose own older Git serves its push or fetch by the gate's path, or a project command that brings its own Git, since No-mistakes checks only the Git it runs itself.
@@ -193,6 +193,7 @@ Points 1 to 3 and 5 hold wherever a gate keeps its refs as reftable, 4, 8, 9 and
 13. Preparation writes untracked files and directories back only inside the worktree, and stops with an error, keeping its snapshot, at a link on the way that is absolute or leads outside it; it puts the saved Git index back only into the directory it read it from, replacing what is at the index's name.
 14. The document step's pass over changed Markdown passes over a doc that is a link, and fails the step at a doc path through a directory link that is absolute or leads outside the worktree.
 15. The daemon's own file writes do not go through a link that is there when it looks, at its files and directories in a gate or in a run's evidence folder: a link at a file's name is replaced by the file or refused, and a linked directory is refused, so what needed it fails or is left in place. In a gate that look comes before the write and does not hold through it.
+16. What the daemon itself reads in a run's worktree, its admin folder in the gate and its evidence folder is not taken from outside them through a link: such a path is refused, passed over or kept as a link. A `.no-mistakes.yaml` or `.gitmodules` that links to a file inside the worktree is read as before, and one that leads outside it is an error.
 
 ## Component overview
 

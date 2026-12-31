@@ -1,11 +1,15 @@
 package steps
 
 import (
+	"crypto/sha1"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
-	"os"
+	"io"
 	"path/filepath"
 	"strings"
 
+	"github.com/kunchenguid/no-mistakes/internal/nofollow"
 	"github.com/kunchenguid/no-mistakes/internal/pipeline"
 	"github.com/kunchenguid/no-mistakes/internal/types"
 )
@@ -168,7 +172,8 @@ func abortInterruptedIntegration(sctx *pipeline.StepContext, run gitRunner) erro
 }
 
 // rebaseOrigHead reads the head an interrupted rebase started from, which is
-// where `git rebase --abort` returns HEAD to.
+// where `git rebase --abort` returns HEAD to. It returns a full commit id or
+// "", and reads no link.
 func rebaseOrigHead(sctx *pipeline.StepContext, run gitRunner) string {
 	for _, dir := range []string{"rebase-merge", "rebase-apply"} {
 		path, err := run("rev-parse", "--git-path", dir+"/orig-head")
@@ -178,15 +183,40 @@ func rebaseOrigHead(sctx *pipeline.StepContext, run gitRunner) string {
 		if !filepath.IsAbs(path) {
 			path = filepath.Join(sctx.WorkDir, path)
 		}
-		data, err := os.ReadFile(path)
-		if err != nil {
-			continue
-		}
-		if sha := strings.TrimSpace(string(data)); sha != "" {
+		if sha := readCommitID(path); sha != "" {
 			return sha
 		}
 	}
 	return ""
+}
+
+// readCommitID returns the full commit id the file at path holds, or "" when
+// it holds anything else or is not a regular file.
+func readCommitID(path string) string {
+	dir, err := nofollow.Open(filepath.Dir(path))
+	if err != nil {
+		return ""
+	}
+	defer dir.Close()
+	file, _, err := nofollow.OpenFile(dir, filepath.Base(path))
+	if err != nil {
+		return ""
+	}
+	defer file.Close()
+	// Room for the longest commit id and its newline, and one byte more so
+	// that a longer file is not cut into an id.
+	data, err := io.ReadAll(io.LimitReader(file, 2*sha256.Size+3))
+	if err != nil {
+		return ""
+	}
+	id := strings.TrimSpace(string(data))
+	if len(id) != 2*sha1.Size && len(id) != 2*sha256.Size {
+		return ""
+	}
+	if _, err := hex.DecodeString(id); err != nil {
+		return ""
+	}
+	return id
 }
 
 // restoreWorktreeHead puts the run worktree back exactly on head with a clean

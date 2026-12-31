@@ -4,6 +4,7 @@ description: All fields for .no-mistakes.yaml.
 ---
 
 Per-repo configuration lives in `.no-mistakes.yaml` at the root of your repository.
+A run reads the file through a link only when the link leads to a file inside its worktree; one that leads outside fails the run.
 A repository cannot set [`command_launcher`](/no-mistakes/reference/global-config/#command_launcher), the program that the operator's global config may name to start the project's commands.
 
 :::caution[Security: gate-control fields are read from the default branch]

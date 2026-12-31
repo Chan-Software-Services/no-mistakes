@@ -738,3 +738,85 @@ func TestWorktreeRemoveSweepsADeadCreationOnlyAfterItsGracePeriod(t *testing.T) 
 		}
 	})
 }
+
+// A file the removal reads that is a link out of the run's folders is refused,
+// by an error that names the path and says nothing of what is there.
+func TestWorktreeRemoveReadsNothingThroughALink(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("needs Unix symlinks")
+	}
+	for _, linked := range []string{".git", "gitdir", "gitdir.pending"} {
+		t.Run(linked, func(t *testing.T) {
+			f := newWorktreeRemoveFixture(t, "files")
+			content := filepath.Join(t.TempDir(), "OUTSIDE_CONTENT", ".git")
+			if linked == ".git" {
+				content = "gitdir: " + content
+			}
+			kept := filepath.Join(t.TempDir(), "kept")
+			if err := os.WriteFile(kept, []byte(content+"\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			at := filepath.Join(f.admin, linked)
+			switch linked {
+			case ".git":
+				at = filepath.Join(f.wt, linked)
+			case "gitdir.pending":
+				// What an add that died leaves.
+				if err := os.Remove(filepath.Join(f.admin, "gitdir")); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(f.admin, "locked"), []byte(creatingWorktreeLockReason), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.RemoveAll(at); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(kept, at); err != nil {
+				t.Fatal(err)
+			}
+
+			err := WorktreeRemove(f.ctx, f.bare, f.wt)
+			if !errors.Is(err, ErrNotLinkedWorktree) {
+				t.Fatalf("remove: %v, want a refusal", err)
+			}
+			if !strings.Contains(err.Error(), linked) || strings.Contains(err.Error(), "OUTSIDE_CONTENT") {
+				t.Fatalf("error = %v, want the path and no content", err)
+			}
+			if _, err := os.Stat(f.wt); err != nil {
+				t.Fatalf("the worktree was removed: %v", err)
+			}
+		})
+	}
+}
+
+// A lock that is a link says nothing about its admin entry, whatever the file
+// it leads to holds.
+func TestWorktreeRemoveTakesNoLockReasonThroughALink(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("needs Unix symlinks")
+	}
+	f := newWorktreeRemoveFixture(t, "files")
+	kept := filepath.Join(t.TempDir(), "kept")
+	if err := os.WriteFile(kept, []byte(removedWorktreeLockReason), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(f.admin, "gitdir")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(kept, filepath.Join(f.admin, "locked")); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := WorktreeRemove(f.ctx, f.bare, f.wt); !errors.Is(err, ErrNotLinkedWorktree) {
+		t.Fatalf("remove: %v, want a refusal", err)
+	}
+	if _, err := os.Stat(f.wt); err != nil {
+		t.Fatalf("the worktree was removed: %v", err)
+	}
+
+	sweepRemovedWorktreeAdmins(filepath.Dir(f.admin), "", time.Now().Add(1000*time.Hour))
+	if _, err := os.Stat(f.admin); err != nil {
+		t.Fatalf("the sweep took the entry: %v", err)
+	}
+}
